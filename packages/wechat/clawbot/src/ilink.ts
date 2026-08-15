@@ -5,12 +5,15 @@
  * @module @deepseek-ai/dsh-wechat-clawbot/ilink
  */
 
-import { randomInt } from 'node:crypto'
+import { randomInt, randomUUID } from 'node:crypto'
 import { deadline, timeoutOf } from '@deepseek-ai/dsh-timeout'
-import type { IlinkQrcode, IlinkQrcodeStatus } from './types.ts'
+import type { IlinkIncomingMessage, IlinkQrcode, IlinkQrcodeStatus, IlinkUpdates } from './types.ts'
 
 /** Public iLink endpoint; deployments override per config (tests point at a mock). */
 export const ILINK_DEFAULT_BASE_URL = 'https://ilinkai.weixin.qq.com'
+
+/** Protocol constant sent as `base_info.channel_version` on every POST. */
+const CHANNEL_VERSION = '1.0.2'
 
 /** Protocol constant selecting the personal-account bot QR flow. */
 const BOT_TYPE = 3
@@ -102,6 +105,49 @@ export class IlinkClient {
     if (botToken === undefined || botToken.length === 0) return {}
     const baseurl = stringField(body, 'baseurl')
     return { botToken, ...baseurl !== undefined && baseurl.length > 0 ? { baseurl } : {} }
+  }
+
+  /**
+   * Long-poll for inbound messages. An empty batch after the server's ~35 s
+   * hold is a normal return, not an error.
+   * @param cursor - the last `get_updates_buf`; empty string on the first call.
+   * @param signal - optional caller cancellation.
+   * @returns the advanced cursor and the inbound batch.
+   */
+  async getUpdates(cursor: string, signal?: AbortSignal): Promise<IlinkUpdates> {
+    const body = await this.request('/ilink/bot/getupdates', {
+      get_updates_buf: cursor,
+      base_info: { channel_version: CHANNEL_VERSION },
+    }, this.options.pollTimeoutMs, signal)
+    const next = stringField(body, 'get_updates_buf') ?? cursor
+    const record = body as { msgs?: unknown }
+    const msgs: unknown[] = Array.isArray(record.msgs) ? record.msgs : []
+    return {
+      cursor: next,
+      messages: msgs.filter((message): message is IlinkIncomingMessage => typeof message === 'object' && message !== null),
+    }
+  }
+
+  /**
+   * Send one text reply into a conversation window.
+   * @param toUserId - wire user id of the recipient (the inbound `from_user_id`).
+   * @param contextToken - the inbound message's `context_token`, echoed as required.
+   * @param text - reply text.
+   * @param signal - optional caller cancellation.
+   */
+  async sendText(toUserId: string, contextToken: string, text: string, signal?: AbortSignal): Promise<void> {
+    await this.request('/ilink/bot/sendmessage', {
+      msg: {
+        from_user_id: '',
+        to_user_id: toUserId,
+        client_id: randomUUID(),
+        message_type: 2,
+        message_state: 2,
+        context_token: contextToken,
+        item_list: [{ type: 1, text_item: { text } }],
+      },
+      base_info: { channel_version: CHANNEL_VERSION },
+    }, this.options.requestTimeoutMs, signal)
   }
 
   /** Per-request headers; `X-WECHAT-UIN` is regenerated every call per protocol. */

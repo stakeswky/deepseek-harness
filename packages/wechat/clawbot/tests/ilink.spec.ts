@@ -260,3 +260,102 @@ describe('IlinkClient error taxonomy', () => {
     expect((failure as IlinkError).code).toBe('ILINK_HTTP')
   })
 })
+
+describe('IlinkClient long-poll updates', () => {
+  it('advances the cursor, passes the batch through, and POSTs the protocol body', async () => {
+    const messages = [
+      { message_type: 1, from_user_id: 'u1', context_token: 'ctx', item_list: [{ type: 1, text_item: { text: 'hi' } }] },
+      { message_type: 2 },
+    ]
+    const fetchMock = vi.fn(async () => jsonResponse({ ret: 0, get_updates_buf: 'cursor-2', msgs: messages }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const client = new IlinkClient(options)
+    await expect(client.getUpdates('cursor-1')).resolves.toEqual({ cursor: 'cursor-2', messages })
+
+    const [url, init] = call(fetchMock)
+    expect(url).toBe('https://ilink.test/ilink/bot/getupdates')
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(init.body as string)).toMatchObject({
+      get_updates_buf: 'cursor-1',
+      base_info: { channel_version: '1.0.2' },
+    })
+  })
+
+  it('returns an empty batch when the server holds with no messages', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ ret: 0, get_updates_buf: 'cursor-2', msgs: [] })))
+    await expect(new IlinkClient(options).getUpdates('cursor-1')).resolves.toEqual({ cursor: 'cursor-2', messages: [] })
+  })
+
+  it('keeps the previous cursor when the wire omits get_updates_buf', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ ret: 0, msgs: [] })))
+    await expect(new IlinkClient(options).getUpdates('cursor-1')).resolves.toEqual({ cursor: 'cursor-1', messages: [] })
+  })
+
+  it('treats a non-array msgs as an empty batch', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ ret: 0, get_updates_buf: 'c2', msgs: 'nope' })))
+    await expect(new IlinkClient(options).getUpdates('c1')).resolves.toEqual({ cursor: 'c2', messages: [] })
+  })
+
+  it('drops non-object elements from msgs', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ ret: 0, get_updates_buf: 'c2', msgs: [null, 42, { message_type: 1 }] })))
+    await expect(new IlinkClient(options).getUpdates('c1')).resolves.toEqual({ cursor: 'c2', messages: [{ message_type: 1 }] })
+  })
+
+  it('maps ret -14 on getupdates to ILINK_SESSION_EXPIRED', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ ret: -14 })))
+    await expect(new IlinkClient(options).getUpdates('c1'))
+      .rejects.toThrow(expect.objectContaining({ name: 'IlinkError', code: 'ILINK_SESSION_EXPIRED' }))
+  })
+})
+
+describe('IlinkClient text send', () => {
+  it('POSTs the reply with the echoed context token and text item', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({ ret: 0 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const client = new IlinkClient(options)
+    await expect(client.sendText('user-1', 'ctx-token', 'hello')).resolves.toBeUndefined()
+
+    const [url, init] = call(fetchMock)
+    expect(url).toBe('https://ilink.test/ilink/bot/sendmessage')
+    expect(init.method).toBe('POST')
+    const body = JSON.parse(init.body as string) as { msg: Record<string, unknown>; base_info: { channel_version: string } }
+    expect(body.base_info.channel_version).toBe('1.0.2')
+    expect(body.msg).toMatchObject({
+      to_user_id: 'user-1',
+      context_token: 'ctx-token',
+      message_type: 2,
+      message_state: 2,
+      item_list: [{ type: 1, text_item: { text: 'hello' } }],
+    })
+  })
+
+  it('generates a distinct client_id per send', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({ ret: 0 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const client = new IlinkClient(options)
+    await client.sendText('u', 'c', 'one')
+    await client.sendText('u', 'c', 'two')
+
+    const ids = [0, 1].map((index) => {
+      const body = JSON.parse(call(fetchMock, index)[1].body as string) as { msg: { client_id: unknown } }
+      expect(typeof body.msg.client_id).toBe('string')
+      expect((body.msg.client_id as string).length).toBeGreaterThan(0)
+      return body.msg.client_id as string
+    })
+    expect(ids[0]).not.toBe(ids[1])
+  })
+
+  it('resolves without throwing on a bare success body', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({})))
+    await expect(new IlinkClient(options).sendText('u', 'c', 'text')).resolves.toBeUndefined()
+  })
+
+  it('maps HTTP 500 on sendmessage to ILINK_HTTP', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('down', { status: 500 })))
+    await expect(new IlinkClient(options).sendText('u', 'c', 'text'))
+      .rejects.toThrow(expect.objectContaining({ name: 'IlinkError', code: 'ILINK_HTTP' }))
+  })
+})
