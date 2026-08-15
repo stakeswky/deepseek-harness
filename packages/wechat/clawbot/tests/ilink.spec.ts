@@ -176,6 +176,30 @@ describe('IlinkClient QR login requests', () => {
   })
 })
 
+describe('IlinkClient adopted session', () => {
+  it('reports no session before a scan installed one', () => {
+    expect(new IlinkClient(options).session).toBeUndefined()
+  })
+
+  it('reports the configured base when the scan returned no relocation', () => {
+    const client = new IlinkClient(options)
+    client.adopt('t')
+    expect(client.session).toEqual({ botToken: 't', baseURL: 'https://ilink.test' })
+  })
+
+  it('reports the relocated base the scan returned', () => {
+    const client = new IlinkClient(options)
+    client.adopt('t', 'https://relocated.test')
+    expect(client.session).toEqual({ botToken: 't', baseURL: 'https://relocated.test' })
+  })
+
+  it('reports the base in effect after a rejected malformed relocation', () => {
+    const client = new IlinkClient(options)
+    client.adopt('t', 'not a url')
+    expect(client.session).toEqual({ botToken: 't', baseURL: 'https://ilink.test' })
+  })
+})
+
 describe('IlinkClient error taxonomy', () => {
   it('maps a response missing qrcode to ILINK_PROTOCOL', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ ret: 0, qrcode_img_content: 'c' })))
