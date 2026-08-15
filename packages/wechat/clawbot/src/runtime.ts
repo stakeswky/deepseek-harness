@@ -21,7 +21,6 @@ export interface RuntimeOptions extends LoginOptions {
 /** The channel lifecycle: QR login, then long-poll until disposed or expired. */
 export class WechatChannelRuntime {
   private readonly stopController = new AbortController()
-  private stopping = false
   private cursor = ''
   private disposal: Promise<void> | undefined
 
@@ -40,7 +39,7 @@ export class WechatChannelRuntime {
 
   /** True once disposal began; teardown-phase errors must stay silent. */
   get stopped(): boolean {
-    return this.stopping
+    return this.stopController.signal.aborted
   }
 
   /**
@@ -52,7 +51,7 @@ export class WechatChannelRuntime {
       await loginViaQrcode(this.client, this.io, this.options, this.stopController.signal)
     } catch (error: unknown) {
       // Ctrl-C during the scan wait is the ordinary shutdown path, not a failure.
-      if (this.stopping || (error instanceof IlinkError && error.code === 'ILINK_ABORTED')) return
+      if (this.stopped || (error instanceof IlinkError && error.code === 'ILINK_ABORTED')) return
       throw error
     }
     await this.poll()
@@ -61,7 +60,6 @@ export class WechatChannelRuntime {
   /** Interrupt every wait, drain the hub, and settle. Idempotent. */
   dispose(): Promise<void> {
     this.disposal ??= (async () => {
-      this.stopping = true
       this.stopController.abort()
       await this.hub.disposeAll()
     })()
@@ -71,7 +69,7 @@ export class WechatChannelRuntime {
   /** The long-poll loop with exponential backoff; exits on stop or expiry. */
   private async poll(): Promise<void> {
     let backoffMs = this.options.retryInitialMs
-    while (!this.stopping) {
+    while (!this.stopped) {
       try {
         const batch = await this.client.getUpdates(this.cursor, this.stopController.signal)
         this.cursor = batch.cursor
@@ -81,8 +79,8 @@ export class WechatChannelRuntime {
           this.hub.enqueue(message)
         }
       } catch (error: unknown) {
-        // oxlint-disable-next-line typescript/no-unnecessary-condition -- dispose() can flip stopping while getUpdates is awaited.
-        if (this.stopping) return
+        // oxlint-disable-next-line typescript/no-unnecessary-condition -- dispose() can abort the stop signal while getUpdates is awaited.
+        if (this.stopped) return
         if (error instanceof IlinkError && error.code === 'ILINK_ABORTED') return
         if (error instanceof IlinkError && error.code === 'ILINK_SESSION_EXPIRED') {
           this.io.stderr.write('wechat-clawbot: WeChat session expired; restart dsh and rescan the QR code\n')
