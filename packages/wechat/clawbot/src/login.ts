@@ -77,8 +77,9 @@ async function underScanWindow<T>(request: Promise<T>, signal: AbortSignal): Pro
  * sequential pauses on one long-lived signal do not accumulate listeners.
  * @param ms - pause length in milliseconds.
  * @param signal - abort interrupts the pause; the rejection carries its reason.
+ * @returns resolves after `ms`; rejects with the signal's Error reason (or an `AbortError`) on abort.
  */
-function sleep(ms: number, signal: AbortSignal): Promise<void> {
+export function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     const rejectWithReason = (): void => {
       // AbortSignal.reason is typed any; an Error reason (e.g. TimeoutReason)
