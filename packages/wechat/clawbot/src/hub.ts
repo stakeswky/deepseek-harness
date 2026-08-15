@@ -53,15 +53,13 @@ export function extractText(message: IlinkIncomingMessage): string {
 
 /**
  * Aggregate the last assistant text and final turn outcome after `firstSeq`.
- * Deliberately rewritten against the headless `summarize` (different return
- * contract: the channel needs an error flag, not the turn/end reason).
  * @param events - the session's event log.
  * @param firstSeq - first sequence number of the observed interval.
  * @returns the last non-empty assistant text and whether the final turn errored.
  */
 export function summarize(events: readonly SessionEvent[], firstSeq: number): { text: string; errored: boolean } {
-  // The scan skeleton matches the headless bundle's summarize; the JSDoc above
-  // records why the channel keeps its own copy instead of sharing a facade.
+  // The scan skeleton matches the headless bundle's summarize; the return
+  // differs (an error flag, not the turn/end reason), so the copy stays local.
   /* jscpd:ignore-start */
   let started = false
   let text = ''
