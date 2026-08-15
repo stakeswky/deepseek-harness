@@ -47,9 +47,13 @@ const RET_SESSION_EXPIRED = -14
 export interface IlinkClientOptions {
   /** Endpoint base; a confirmed QR scan may relocate it via `adopt`. */
   baseURL: string
-  /** Client-side cap for one `getupdates` long poll; must exceed the server's 35 s hold. */
+  /**
+   * Client-side cap for one long poll; must exceed the server's 35 s hold.
+   * Both `getupdates` and `get_qrcode_status` hold the connection open until
+   * their event arrives, so both spend this budget rather than the request one.
+   */
   pollTimeoutMs: number
-  /** Cap for every other request. */
+  /** Cap for every request the server answers immediately. */
   requestTimeoutMs: number
 }
 
@@ -96,13 +100,16 @@ export class IlinkClient {
   }
 
   /**
-   * Poll whether the QR code was scanned and confirmed.
+   * Long-poll whether the QR code was scanned and confirmed. The server holds
+   * the connection until the scan lands or its own ~35 s hold elapses, so this
+   * spends the long-poll budget; the request budget would expire mid-hold and
+   * turn every unscanned wait into a retry.
    * @param qrcode - the poll key from {@link fetchQrcode}.
    * @param signal - optional caller cancellation.
    * @returns the bot token once confirmed; empty object while pending.
    */
   async pollQrcodeStatus(qrcode: string, signal?: AbortSignal): Promise<IlinkQrcodeStatus> {
-    const body = await this.request(`/ilink/bot/get_qrcode_status?qrcode=${encodeURIComponent(qrcode)}`, undefined, this.options.requestTimeoutMs, signal)
+    const body = await this.request(`/ilink/bot/get_qrcode_status?qrcode=${encodeURIComponent(qrcode)}`, undefined, this.options.pollTimeoutMs, signal)
     const botToken = stringField(body, 'bot_token')
     if (botToken === undefined || botToken.length === 0) return {}
     const baseurl = stringField(body, 'baseurl')

@@ -262,6 +262,15 @@ describe('IlinkClient error taxonomy', () => {
       .rejects.toThrow(expect.objectContaining({ name: 'IlinkError', code: 'ILINK_TIMEOUT' }))
   })
 
+  it('spends the long-poll budget on get_qrcode_status, not the request one', async () => {
+    // The real endpoint holds an unscanned wait for ~35 s, so the request
+    // budget would expire mid-hold and turn every wait into a retry. Only the
+    // long-poll budget is small enough here to settle this call.
+    pendingFetch()
+    await expect(new IlinkClient({ ...options, requestTimeoutMs: 600_000, pollTimeoutMs: 5 }).pollQrcodeStatus('key'))
+      .rejects.toThrow(expect.objectContaining({ name: 'IlinkError', code: 'ILINK_TIMEOUT' }))
+  })
+
   it('exposes the taxonomy on IlinkError instances', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('down', { status: 502 })))
     const failure = await new IlinkClient(options).fetchQrcode().then(
