@@ -1,0 +1,105 @@
+/**
+ * Durable channel state: the scanned bot session and the long-poll cursor,
+ * stored under the harness home so a restart resumes without a second scan.
+ * @module @deepseek-ai/dsh-wechat-clawbot/state
+ */
+
+import { join, resolve } from 'node:path'
+import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
+
+/** Directory segment owning this channel's durable files under the harness home. */
+const STATE_DIR = 'wechat-clawbot'
+
+/** Format generation of {@link SessionState} documents; a foreign value is unusable. */
+const STATE_VERSION = 1
+
+/** Directory generation beside {@link STATE_VERSION}; both change together. */
+const STATE_DIR_VERSION = 'v1'
+
+/** Default document name inside {@link STATE_DIR}. */
+const STATE_FILE = 'session.json'
+
+/**
+ * Suffix of the single-instance lock beside the document. Deliberately not
+ * `.lock`: `withFileLock` owns that name for its own short-lived writer lock.
+ */
+const LOCK_SUFFIX = '.instance-lock'
+
+/** The channel session worth surviving a restart. */
+export interface SessionState {
+  /** Bot token installed by a confirmed scan. */
+  botToken: string
+  /** Endpoint base in effect for that session. */
+  baseURL: string
+  /** Last `get_updates_buf` the server returned. */
+  cursor: string
+}
+
+/** Resolved file locations; {@link resolveStateSpec} is the only place defaulting happens. */
+export interface StateSpec {
+  /** Absolute path of the state document. */
+  filename: string
+  /** Absolute path of the single-instance lock. */
+  lockFilename: string
+}
+
+/** Config slice selecting where the state lives. */
+export interface StateLocation {
+  /** Explicit document path; overrides `dshHome`. */
+  statePath?: string
+  /** Harness home used when `statePath` is omitted. */
+  dshHome?: string
+}
+
+/** Reading one document either yields the session or says why it is unusable. */
+export type StateParse =
+  | { readonly state: SessionState }
+  | { readonly reason: string }
+
+/**
+ * Resolve the document and lock paths. Defaulting happens here rather than at
+ * the call sites so a programmatic construction cannot bypass it.
+ * @param location - the configured path overrides.
+ * @returns absolute document and lock paths.
+ */
+export function resolveStateSpec(location: StateLocation): StateSpec {
+  const filename = resolve(
+    location.statePath ?? join(resolveDshHome(location.dshHome), STATE_DIR, STATE_DIR_VERSION, STATE_FILE),
+  )
+  return { filename, lockFilename: `${filename}${LOCK_SUFFIX}` }
+}
+
+/**
+ * Render one state document.
+ * @param state - the session to store.
+ * @returns the JSON text to write, newline-terminated.
+ */
+export function serializeState(state: SessionState): string {
+  return `${JSON.stringify({ version: STATE_VERSION, ...state }, undefined, 2)}\n`
+}
+
+/**
+ * Parse a stored document. Every rejection is reported as a reason rather than
+ * thrown: this document is a rebuildable cache, so an unreadable one costs a
+ * rescan instead of blocking the channel from starting.
+ * @param text - the document contents.
+ * @returns the stored session, or the reason it cannot be used.
+ */
+export function parseState(text: string): StateParse {
+  let document: unknown
+  try {
+    document = JSON.parse(text)
+  } catch {
+    // A truncated or hand-mangled cache is indistinguishable from no cache.
+    return { reason: 'the document is not JSON' }
+  }
+  if (typeof document !== 'object' || document === null) return { reason: 'the document is not an object' }
+  const record = document as Record<string, unknown>
+  if (record['version'] !== STATE_VERSION) return { reason: `unsupported document version ${String(record['version'])}` }
+  const botToken = record['botToken']
+  const baseURL = record['baseURL']
+  const cursor = record['cursor']
+  if (typeof botToken !== 'string' || botToken.length === 0) return { reason: 'botToken is missing' }
+  if (typeof baseURL !== 'string' || !URL.canParse(baseURL)) return { reason: 'baseURL is not an absolute URL' }
+  return { state: { botToken, baseURL, cursor: typeof cursor === 'string' ? cursor : '' } }
+}
