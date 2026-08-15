@@ -15,8 +15,10 @@ export const name = 'wechat-clawbot-invariant'
 export const inject = ['invariants']
 
 /**
- * No runtime invariant: this package exposes no independent event sequence or mutable data relation
- * beyond contracts enforced at its owning seam.
+ * No runtime invariant: the channel contributes no session events of its own —
+ * every model-visible input it forwards is the followup user/message the core
+ * session log already records, and channel state (bot token, poll cursor) is
+ * process-local and non-durable.
  */
 const install: InvariantInstaller = () => {}
 

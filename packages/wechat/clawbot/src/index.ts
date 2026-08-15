@@ -6,8 +6,95 @@
  * @module @deepseek-ai/dsh-wechat-clawbot
  */
 
+import type { Context } from '@deepseek-ai/cordis'
+import z from '@deepseek-ai/schemastery'
+// Empty type imports carry the loader Context merge for the settlement await
+// and the agent-default-model Context merge for ctx.agentDefaultModel.
+import type {} from '@deepseek-ai/cordis-plugin-loader'
+import type {} from '@deepseek-ai/dsh-agent-default-model'
+import { ConversationHub } from './hub.ts'
+import { ILINK_DEFAULT_BASE_URL, IlinkClient, IlinkError } from './ilink.ts'
+import { WechatChannelRuntime } from './runtime.ts'
+
 /** Stable Cordis plugin name. */
 export const name = 'wechat-clawbot'
 
-/** Mount the channel. Scaffold no-op; the channel lifecycle replaces it. */
-export const apply = (): void => {}
+/** Core services the channel drives. */
+export const inject = ['agentDefaultModel', 'agents']
+
+/**
+ * Plugin config; every pacing knob is deployment-tunable from cordis.yml.
+ * Cordis applies the schema defaults before invoking the plugin.
+ */
+export interface Config {
+  /** iLink endpoint base. Defaults to Tencent's public endpoint. */
+  baseURL: string
+  /** Total window for the user to scan and confirm the QR code. */
+  scanTimeoutMs: number
+  /** Pause between QR status polls. */
+  statusPollIntervalMs: number
+  /** Client-side cap for one long poll; must exceed the server's 35 s hold. */
+  pollTimeoutMs: number
+  /** Cap for every non-poll request. */
+  requestTimeoutMs: number
+  /** First retry delay after a failed poll; doubles per consecutive failure. */
+  retryInitialMs: number
+  /** Retry delay cap. */
+  retryMaxMs: number
+}
+
+export const Config: z<Config> = z.object({
+  baseURL: z.string().default(ILINK_DEFAULT_BASE_URL),
+  scanTimeoutMs: z.number().step(1).min(1).default(600_000),
+  statusPollIntervalMs: z.number().step(1).min(1).default(2_000),
+  pollTimeoutMs: z.number().step(1).min(1).default(50_000),
+  requestTimeoutMs: z.number().step(1).min(1).default(15_000),
+  retryInitialMs: z.number().step(1).min(1).default(2_000),
+  retryMaxMs: z.number().step(1).min(1).default(300_000),
+})
+
+/** The process streams the channel writes to; tests substitute captures. */
+export const internals: { stderr: { write(chunk: string): unknown } } = {
+  stderr: process.stderr,
+}
+
+/**
+ * Mount the channel: build the client/hub/runtime and tie them to plugin lifetime.
+ * @param ctx - plugin context carrying the agent registry and default model.
+ * @param config - validated channel config (schema defaults already applied).
+ */
+export function apply(ctx: Context, config: Config): void {
+  const client = new IlinkClient({
+    baseURL: config.baseURL,
+    pollTimeoutMs: config.pollTimeoutMs,
+    requestTimeoutMs: config.requestTimeoutMs,
+  })
+  const io = { stderr: internals.stderr }
+  const runtime = new WechatChannelRuntime(
+    client,
+    new ConversationHub({ agents: ctx.agents, defaultModel: ctx.agentDefaultModel, io, client, cwd: process.cwd() }),
+    io,
+    {
+      scanTimeoutMs: config.scanTimeoutMs,
+      statusPollIntervalMs: config.statusPollIntervalMs,
+      retryInitialMs: config.retryInitialMs,
+      retryMaxMs: config.retryMaxMs,
+    },
+  )
+  ctx.effect(() => {
+    const running = (async () => {
+      // Loader siblings mount concurrently; await the full application before
+      // creating agents so tools and adapters are not half-composed.
+      await ctx.get('loader')?.await()
+      await runtime.run()
+    })().catch((error: unknown) => {
+      // Teardown-phase aborts are the ordinary shutdown path, not failures.
+      if (runtime.stopped || (error instanceof IlinkError && error.code === 'ILINK_ABORTED')) return
+      internals.stderr.write(`wechat-clawbot: channel failed: ${error instanceof Error ? error.message : String(error)}\n`)
+    })
+    return async () => {
+      await runtime.dispose()
+      await running
+    }
+  }, 'wechat-clawbot.channel')
+}
