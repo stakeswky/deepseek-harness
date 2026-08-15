@@ -560,6 +560,15 @@
         "tests/**/*.ts"
       ]
     },
+    "packages/wechat/clawbot": {
+      "entry": [
+        "tests/**/*.spec.ts"
+      ],
+      "project": [
+        "src/**/*.ts",
+        "tests/**/*.ts"
+      ]
+    },
     "packages/examples/acp-demo": {
       "entry": [
         "tests/**/*.spec.ts",
