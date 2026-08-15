@@ -1,0 +1,25 @@
+# Keyless replay includes the live `cordis.yml` and points the key-requiring
+# DeepSeek adapter at the harness-owned local mock LLM server, so replay needs
+# no provider key or network: the launcher exports $DSH_MOCK_LLM_BASE_URL plus
+# a fake $DEEPSEEK_API_KEY the mock validates, and the channel side already
+# reads $DSH_ILINK_BASE_URL in the base tree, which the launcher points at the
+# scripted iLink mock the same way. A config patch replaces the whole adapter
+# config, so the base fields are restated verbatim. With `DSH_SNAPSHOT=replay`,
+# the app bin skips `.env` so a stray real key cannot leak into the run.
+- id: base
+  name: '@deepseek-ai/cordis-plugin-include'
+  config:
+    path: ./cordis.yml
+    patches:
+      # `name` asserts the target: a mismatch skips the patch and warns only
+      # when a logger exists (this tree mounts none because stderr carries the
+      # QR code and stdout stays empty).
+      - id: llm-deepseek
+        name: '@deepseek-ai/dsh-llm-deepseek'
+        config:
+          thinking: enabled
+          reasoningEffort: max
+          baseURL: !!js process.env.DSH_MOCK_LLM_BASE_URL
+          models:
+            - id: deepseek-v4-flash
+            - id: deepseek-v4-pro

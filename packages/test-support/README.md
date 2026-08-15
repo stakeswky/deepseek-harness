@@ -8,6 +8,7 @@ These packages support repository development, tests, and examples rather than p
 |---|---|
 | [`acp-snapshot/`](acp-snapshot/README.md) | Provides the ACP snapshot-test toolkit |
 | [`agent-loop-testkit/`](agent-loop-testkit/README.md) | Mounts shared prerequisites for AgentLoop tests |
+| [`ilink-mock/`](ilink-mock/README.md) | Provides a scriptable iLink ClawBot bot API mock |
 | [`invariants/`](../runtime-diagnostics/invariants/README.md) | Runs development-time runtime-contract assertions |
 | [`loader-smoke/`](loader-smoke/README.md) | Launches Loader-composed applications for smoke tests |
 | [`llm-mock-server/`](llm-mock-server/README.md) | Provides a deterministic OpenAI-compatible fault server |

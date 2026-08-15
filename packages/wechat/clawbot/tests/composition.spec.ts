@@ -1,14 +1,13 @@
 /** REAL-composition: one WeChat text through a Loader-booted spine and back out as a sendmessage. */
 
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
-import type { Server } from 'node:http'
-import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
+import { startIlinkMock } from '@deepseek-ai/dsh-ilink-mock'
+import type { IlinkMockServer } from '@deepseek-ai/dsh-ilink-mock'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
@@ -49,98 +48,9 @@ const fakeLlmAdapterPlugin = {
   },
 }
 
-/** One recorded `sendmessage` request: its bearer header and wire `msg`. */
-interface SentRecord {
-  authorization: string | undefined
-  msg: {
-    to_user_id?: string
-    context_token?: string
-    message_type?: number
-    item_list?: { type?: number; text_item?: { text?: string } }[]
-  }
-}
-
-/** The scripted iLink server: immediate QR confirm, one inbound text, then a parked long poll. */
-interface IlinkMock {
-  url: string
-  /** Request paths in arrival order. */
-  paths: string[]
-  /** Recorded `sendmessage` requests. */
-  sent: SentRecord[]
-  /** Resolves when the first `sendmessage` arrives. */
-  firstSendmessage: Promise<void>
-  server: Server
-}
-
-/**
- * Start the scripted mock on a dynamic port. `get_bot_qrcode` and
- * `get_qrcode_status` confirm immediately, the first `getupdates` returns one
- * user text message, every later `getupdates` parks unanswered (the server's
- * long-poll hold) until the client aborts it, and `sendmessage` is recorded.
- * @returns the mock's base URL, request records, and server handle.
- */
-async function startIlinkMock(): Promise<IlinkMock> {
-  const paths: string[] = []
-  const sent: SentRecord[] = []
-  const firstSend: PromiseWithResolvers<void> = Promise.withResolvers()
-  let updatesServed = 0
-  const server = createServer((req, res) => {
-    const path = req.url ?? ''
-    paths.push(path)
-    const chunks: Buffer[] = []
-    req.on('data', (chunk: Buffer) => { chunks.push(chunk) })
-    req.on('end', () => {
-      const respond = (body: unknown): void => {
-        res.writeHead(200, { 'content-type': 'application/json' })
-        res.end(JSON.stringify(body))
-      }
-      if (path.startsWith('/ilink/bot/get_bot_qrcode')) {
-        respond({ ret: 0, qrcode: 'poll-key', qrcode_img_content: 'https://weixin.qq.com/x/composition' })
-        return
-      }
-      if (path.startsWith('/ilink/bot/get_qrcode_status')) {
-        respond({ ret: 0, bot_token: BOT_TOKEN })
-        return
-      }
-      if (path.startsWith('/ilink/bot/getupdates')) {
-        updatesServed += 1
-        if (updatesServed === 1) {
-          respond({
-            ret: 0,
-            get_updates_buf: 'cursor-1',
-            msgs: [{
-              message_type: 1,
-              context_token: CONTEXT_TOKEN,
-              from_user_id: WECHAT_USER,
-              to_user_id: 'bot',
-              item_list: [{ type: 1, text_item: { text: INBOUND_TEXT } }],
-            }],
-          })
-          return
-        }
-        // Parked long poll: never answered; teardown aborts it client-side.
-        return
-      }
-      if (path.startsWith('/ilink/bot/sendmessage')) {
-        const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { msg?: SentRecord['msg'] }
-        sent.push({ authorization: req.headers.authorization, msg: body.msg ?? {} })
-        respond({ ret: 0 })
-        firstSend.resolve()
-        return
-      }
-      res.writeHead(404)
-      res.end()
-    })
-  })
-  server.listen(0, '127.0.0.1')
-  await new Promise<void>((resolve) => { server.once('listening', () => { resolve() }) })
-  const address = server.address() as AddressInfo
-  return { url: `http://127.0.0.1:${address.port}`, paths, sent, firstSendmessage: firstSend.promise, server }
-}
-
 let root: string | undefined
 let context: Context | undefined
-let mock: IlinkMock | undefined
+let mock: IlinkMockServer | undefined
 
 const originalStderr = wechatClawbot.internals.stderr
 
@@ -148,14 +58,8 @@ afterEach(async () => {
   await context?.fiber.dispose()
   context = undefined
   wechatClawbot.internals.stderr = originalStderr
-  if (mock !== undefined) {
-    const { server } = mock
-    await new Promise<void>((resolve) => {
-      server.close(() => { resolve() })
-      server.closeAllConnections()
-    })
-    mock = undefined
-  }
+  await mock?.close()
+  mock = undefined
   if (root !== undefined) await rm(root, { recursive: true, force: true })
   root = undefined
 })
@@ -200,7 +104,16 @@ describe('real Loader composition', () => {
   // time; first resolution after the host/client program split is slow enough
   // to trip the default 5s budget on cold caches.
   it('bridges one WeChat text through the composed spine and back', { timeout: 60_000 }, async () => {
-    mock = await startIlinkMock()
+    mock = await startIlinkMock({ botToken: BOT_TOKEN })
+    // Queued before boot, so the channel's first getupdates returns it; every
+    // later poll parks until teardown aborts it client-side.
+    mock.injectMessage({
+      message_type: 1,
+      context_token: CONTEXT_TOKEN,
+      from_user_id: WECHAT_USER,
+      to_user_id: 'bot',
+      item_list: [{ type: 1, text_item: { text: INBOUND_TEXT } }],
+    })
     const writes: string[] = []
     wechatClawbot.internals.stderr = { write: (chunk: string): boolean => { writes.push(chunk); return true } }
     const loaded = await loadYaml([
