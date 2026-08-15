@@ -18,6 +18,18 @@ pnpm run demo:wechat
 
 启动到二维码提示不需要任何 key，但回复需要真实的 `DEEPSEEK_API_KEY`。已连接的 bot 会话只存在于进程内，且服务端约一天后过期；重启并重扫即可重连（[通道限制](../../packages/wechat/clawbot/README.md#known-limitations-and-deferred-work)）。
 
+### 使用微信自有的模型网关
+
+微信为自有的 OpenAI 兼容网关签发 bot token，该网关同样提供 `Deepseek-v4-flash` 系列模型。[`weixin-endpoint.cordis.yml`](weixin-endpoint.cordis.yml) 把模型侧指向那里，因此扫码实机运行只需这一个 token，不需要 DeepSeek key：
+
+```sh
+# repo root .env (gitignored) or exported env:
+#   DEEPSEEK_API_KEY=<the token WeChat issued>
+pnpm run demo:wechat:weixin
+```
+
+该覆盖层禁用了 thinking：这个网关把推理轨迹混在 `content` 里流式返回，且 `reasoning_content` 恒为 null；若保持启用，微信读者收到的回复就是裸的思维链。
+
 ## 测试
 
 keyless 快照与冒烟测试通道用同一棵树对脚本化 iLink mock 与 mock LLM 服务器回放：`DSH_ILINK_BASE_URL` 重定向通道，[`cordis.snapshot.yml`](cordis.snapshot.yml) 把 DeepSeek 适配器指向 mock，回放因此不需要 key 也不需要网络。真实模型 e2e 在缺少 `DEEPSEEK_API_KEY` 时自跳过。用 `pnpm run test:snapshot -t wechat` 运行已交付场景。

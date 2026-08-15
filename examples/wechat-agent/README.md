@@ -18,6 +18,18 @@ pnpm run demo:wechat
 
 The boot reaches the QR prompt without any key, but replies need a real `DEEPSEEK_API_KEY`. The linked bot session is process-local and expires server-side after roughly a day; restart and rescan to reconnect ([channel limitations](../../packages/wechat/clawbot/README.md#known-limitations-and-deferred-work)).
 
+### On WeChat's own model gateway
+
+WeChat issues bot tokens for an OpenAI-compatible gateway of its own, which answers the same `Deepseek-v4-flash` family. [`weixin-endpoint.cordis.yml`](weixin-endpoint.cordis.yml) routes the model side there, so a phone-scanned run needs that token alone and no DeepSeek key:
+
+```sh
+# repo root .env (gitignored) or exported env:
+#   DEEPSEEK_API_KEY=<the token WeChat issued>
+pnpm run demo:wechat:weixin
+```
+
+The overlay disables thinking because this gateway streams the reasoning trace inside `content` and always reports `reasoning_content: null`; left enabled, a WeChat reader receives the raw chain of thought as the reply.
+
 ## Tests
 
 The keyless snapshot and smoke lane replays this same tree against a scripted iLink mock and the mock LLM server: `DSH_ILINK_BASE_URL` redirects the channel, and [`cordis.snapshot.yml`](cordis.snapshot.yml) points the DeepSeek adapter at the mock so replay needs no key or network. The real-model e2e self-skips without `DEEPSEEK_API_KEY`. Run the shipped scenario with `pnpm run test:snapshot -t wechat`.

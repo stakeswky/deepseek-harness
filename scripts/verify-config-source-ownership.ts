@@ -34,6 +34,8 @@ const INLINE_DENY = /^\s*(apiKey|baseURL|apiKeyEnv|authToken|headers)\s*:\s*!!js
 const INLINE_ALLOW: Readonly<Record<string, string>> = {
   'examples/wechat-agent/cordis.yml':
     '      baseURL: !!js "process.env.DSH_ILINK_BASE_URL ?? \'https://ilinkai.weixin.qq.com\'"',
+  'examples/wechat-agent/weixin-endpoint.cordis.yml':
+    '            baseURL: !!js "process.env.DSH_ILINK_BASE_URL ?? \'https://ilinkai.weixin.qq.com\'"',
 }
 
 /** Return every forbidden inline environment form in shipped configuration. */

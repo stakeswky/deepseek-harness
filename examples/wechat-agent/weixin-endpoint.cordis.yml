@@ -1,0 +1,34 @@
+# Real-device overlay: the model side runs on WeChat's own OpenAI-compatible
+# gateway instead of the DeepSeek API, so a run needs only the bot token WeChat
+# issues (exported as $DEEPSEEK_API_KEY, never committed) rather than a DeepSeek
+# key. The channel side is untouched and talks to Tencent's public iLink
+# endpoint, so this is the config to boot for a phone-scanned end-to-end test.
+#
+# The gateway streams the reasoning trace inside `content` and always reports
+# `reasoning_content: null`, so thinking stays disabled here: with it enabled a
+# WeChat reader would receive the raw chain of thought as the reply text.
+- id: base
+  name: '@deepseek-ai/cordis-plugin-include'
+  config:
+    path: ./cordis.yml
+    patches:
+      # A config patch replaces the whole row config, so base fields are
+      # restated verbatim. `name` asserts the target: a mismatch skips the
+      # patch, and this tree mounts no logger to warn about it.
+      - id: llm-deepseek
+        name: '@deepseek-ai/dsh-llm-deepseek'
+        config:
+          thinking: disabled
+          baseURL: https://chatapi.weixin.qq.com/openai/v1
+          models:
+            - id: Deepseek-v4-flash
+
+      - id: wechat-agent
+        name: '@deepseek-ai/dsh-wechat-demo'
+        config:
+          provider: deepseek-official
+          model: Deepseek-v4-flash
+          persistenceRoot: !!js process.env.DSH_SNAPSHOT_SESSIONS_ROOT ?? './.sessions'
+          persona: You are a WeChat assistant powered by the {{model}} model. Reply in plain text without markdown, and keep answers short enough for a chat window.
+          wechat:
+            baseURL: !!js "process.env.DSH_ILINK_BASE_URL ?? 'https://ilinkai.weixin.qq.com'"
