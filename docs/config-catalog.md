@@ -2991,6 +2991,67 @@ export interface Config {
 
 Source: [`packages/web/web-search-perplexity/src/index.ts:32`](../packages/web/web-search-perplexity/src/index.ts)
 
+<a id="deepseek-aidsh-wechat-clawbot"></a>
+
+## `@deepseek-ai/dsh-wechat-clawbot`
+
+Requires: `agentDefaultModel` · `agents`
+
+```ts config-catalog
+/**
+ * Plugin config; every pacing knob is deployment-tunable from cordis.yml.
+ * Cordis applies the schema defaults before invoking the plugin.
+ */
+export interface Config {
+  /** iLink endpoint base. Defaults to Tencent's public endpoint. */
+  baseURL: string
+  /** Total window for the user to scan and confirm the QR code. */
+  scanTimeoutMs: number
+  /** Pause between QR status polls. */
+  statusPollIntervalMs: number
+  /** Client-side cap for one long poll; must exceed the server's 35 s hold. */
+  pollTimeoutMs: number
+  /** Cap for every non-poll request. */
+  requestTimeoutMs: number
+  /** First retry delay after a failed poll; doubles per consecutive failure. */
+  retryInitialMs: number
+  /** Retry delay cap. */
+  retryMaxMs: number
+}
+```
+
+Source: [`packages/wechat/clawbot/src/index.ts:29`](../packages/wechat/clawbot/src/index.ts)
+
+<a id="deepseek-aidsh-wechat-demo"></a>
+
+## `@deepseek-ai/dsh-wechat-demo`
+
+```ts config-catalog
+/**
+ * App config: the swappable per-deployment values. `provider` and `model` seed
+ * the default-model selection the channel reads for every agent it creates per
+ * WeChat user; `persona` is the deployment persona (forwarded to the
+ * system-prompt plugin); `persistenceRoot` is the JSONL backend's directory;
+ * `wechat` is the channel's own config, forwarded verbatim.
+ */
+export interface Config {
+  /** Provider route for the agents the channel creates per WeChat user. */
+  provider: string
+  /** Model name for channel-created agents (must have a registered adapter). */
+  model: string
+  /** Deployment persona (the system-prompt plugin's `persona` config). */
+  persona?: string
+  /** Directory for JSONL sessions. Defaults to `./.sessions`. */
+  persistenceRoot?: string
+  /** WeChat channel config forwarded verbatim to `dsh-wechat-clawbot`; its schema fills omissions. */
+  wechat: wechatClawbot.Config
+}
+```
+
+Depends on: [`wechatClawbot`](../packages/wechat/clawbot/src/index.ts)
+
+Source: [`packages/examples/wechat-demo/src/index.ts:32`](../packages/examples/wechat-demo/src/index.ts)
+
 <a id="deepseek-aidsh-workflow-worker-thread"></a>
 
 ## `@deepseek-ai/dsh-workflow-worker-thread`
@@ -3132,6 +3193,7 @@ Imported as libraries by other packages; a `cordis.yml` cannot load them.
 - `@deepseek-ai/dsh-cmdline` ([`packages/boot/cmdline/src/index.ts`](../packages/boot/cmdline/src/index.ts))
 - `@deepseek-ai/dsh-home-paths` ([`packages/util/home-paths/src/index.ts`](../packages/util/home-paths/src/index.ts))
 - `@deepseek-ai/dsh-hook-protocol` ([`packages/hooks/hook-protocol/src/index.ts`](../packages/hooks/hook-protocol/src/index.ts))
+- `@deepseek-ai/dsh-ilink-mock` ([`packages/test-support/ilink-mock/src/index.ts`](../packages/test-support/ilink-mock/src/index.ts))
 - `@deepseek-ai/dsh-launch-environment` ([`packages/util/launch-environment/src/index.ts`](../packages/util/launch-environment/src/index.ts))
 - `@deepseek-ai/dsh-llm-mock-server` ([`packages/test-support/llm-mock-server/src/index.ts`](../packages/test-support/llm-mock-server/src/index.ts))
 - `@deepseek-ai/dsh-loader-smoke` ([`packages/test-support/loader-smoke/src/index.ts`](../packages/test-support/loader-smoke/src/index.ts))

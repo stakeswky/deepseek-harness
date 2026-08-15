@@ -1,0 +1,85 @@
+# @deepseek-ai/dsh-wechat-clawbot
+
+English | [中文](README.zh.md)
+
+The WeChat ClawBot channel plugin: it connects a running dsh application to one WeChat personal account over Tencent's iLink bot HTTP API (`ilinkai.weixin.qq.com`). On mount it renders a login QR code on stderr, waits for the scan to confirm, then long-polls inbound WeChat messages, drives one dsh agent per WeChat contact, and sends each turn's final assistant text back into the conversation.
+
+This is a channel **Consumer** over the core `agents` registry and `agentDefaultModel` selection, not a capability seam: it defines no service, registers nothing for other plugins, and owns no `ctx` key — the same topology as `@deepseek-ai/dsh-acp` ([design](../../../.agents/notes/implemented/feature/2026-08-15-wechat-clawbot-channel.md)). Everything model-visible it forwards is an ordinary `user/message` the core session log already records, so it contributes no session events of its own.
+
+## QR login
+
+1. `GET /ilink/bot/get_bot_qrcode?bot_type=3` returns a poll key plus `qrcode_img_content`; the channel renders that content as a Unicode QR block on stderr (via `uqr`) and prints a prompt line carrying the raw content as a fallback for terminals that render the block badly.
+2. `GET /ilink/bot/get_qrcode_status` is polled every `statusPollIntervalMs` until the user confirms in WeChat. A confirmed scan returns `bot_token` (sent as `authorization: Bearer …` from then on) and may relocate the API base via `baseurl`.
+3. No confirmation within `scanTimeoutMs` fails the login with `ILINK_TIMEOUT`; Ctrl-C during the wait is the ordinary shutdown path, not a failure.
+
+The bot token is process-local and never persisted: every process start requires a fresh scan, and a wire `ret === -14` (`ILINK_SESSION_EXPIRED`) at any later point ends the poll loop with a stderr prompt to restart and rescan.
+
+## Message flow
+
+`POST /ilink/bot/getupdates` long-polls with a server-issued cursor; an empty batch after the server's ~35 s hold is a normal return. The channel skips the bot's own echoes (`message_type === 2`) and silently drops any message without a wire-valid user id (`from_user_id`, falling back to `ilink_user_id`), a `context_token`, or at least one non-empty `type === 1` text item. Each accepted message enqueues onto its sender's FIFO reply chain: the first message creates that contact's agent (session id `session-wechat-<uuid>`), later ones reuse it, and different contacts proceed concurrently. The reply is the turn's last non-empty assistant text, sent through `POST /ilink/bot/sendmessage` with the inbound `context_token` echoed as the protocol requires; a turn with no assistant text sends nothing, and a failed send drops only that reply (stderr warning), never the conversation. Poll failures back off exponentially from `retryInitialMs` to `retryMaxMs` and reset on success. Unmounting the plugin cancels live turns, drains the reply chains, then disposes the agents.
+
+## Config
+
+| Key | Default | Meaning |
+|---|---|---|
+| `baseURL` | `https://ilinkai.weixin.qq.com` | iLink endpoint base; a confirmed scan may relocate it via the wire `baseurl`. |
+| `scanTimeoutMs` | `600000` | Total window for the user to scan and confirm the QR code. |
+| `statusPollIntervalMs` | `2000` | Pause between `get_qrcode_status` polls. |
+| `pollTimeoutMs` | `50000` | Client-side cap for one `getupdates` long poll; must exceed the server's ~35 s hold. |
+| `requestTimeoutMs` | `15000` | Cap for every non-poll request. |
+| `retryInitialMs` | `2000` | First retry delay after a failed poll; doubles per consecutive failure. |
+| `retryMaxMs` | `300000` | Retry delay cap. |
+
+```yaml
+- id: wechat-clawbot
+  name: '@deepseek-ai/dsh-wechat-clawbot'
+```
+
+## Protocol endpoints
+
+| Endpoint | Method | Purpose |
+|---|---|---|
+| `/ilink/bot/get_bot_qrcode?bot_type=3` | GET | Fetch a login QR code (poll key + content to render). |
+| `/ilink/bot/get_qrcode_status?qrcode=…` | GET | Poll for scan confirmation; returns `bot_token` (+ optional `baseurl`) once confirmed. |
+| `/ilink/bot/getupdates` | POST | Long-poll inbound messages with the `get_updates_buf` cursor. |
+| `/ilink/bot/sendmessage` | POST | Send one text reply echoing the inbound `context_token`. |
+
+Every request carries `AuthorizationType: ilink_bot_token` and a per-request random base64 `X-WECHAT-UIN`; POST bodies carry `base_info.channel_version: '1.0.2'`; once adopted, the bot token rides `authorization: Bearer …`.
+
+## Errors
+
+Every client failure is an `IlinkError` tagged with one `IlinkErrorCode`:
+
+| Code | Meaning |
+|---|---|
+| `ILINK_HTTP` | Transport failure or non-2xx status. |
+| `ILINK_PROTOCOL` | The body is not the JSON the endpoint promises. |
+| `ILINK_API` | Wire `ret` is a non-zero application error. |
+| `ILINK_SESSION_EXPIRED` | Wire `ret === -14`: the bot token lapsed; rescan required. |
+| `ILINK_ABORTED` | The caller's signal aborted the request. |
+| `ILINK_TIMEOUT` | The client's own deadline (or the scan window) elapsed. |
+
+## Model Experience
+
+### Inbound WeChat text
+
+#### What the model sees
+
+Each accepted WeChat message becomes one `user/message` with `source: { kind: 'user' }` whose single text block is the newline-joined non-empty `type === 1` text items — no channel framing, and no WeChat ids or `context_token`. The reply direction adds nothing: the turn's final assistant text leaves for WeChat outside the session, and no delivery acknowledgment or send failure enters context.
+
+#### Token effect
+
+Data-dependent: one user message per accepted WeChat text, retained in that contact's session history for the channel's lifetime; the channel imposes no cap or compaction of its own.
+
+#### KV Cache effect
+
+Append-only within one contact's session: each new WeChat message follows the reusable request prefix. Different WeChat contacts drive separate agents (`session-wechat-<uuid>`) whose requests are independent and share no prefix.
+
+## Known Limitations and Deferred Work
+
+- **Text only** — non-text `item_list` items (images, voice, video, files) are ignored, and a message with no text item is dropped without a reply.
+- **No typing indicator** — the contact sees nothing between their message and the reply.
+- **Bot token and poll cursor are process-local** — nothing is persisted, so every restart requires a fresh QR scan, and messages that arrive while the process is down are not replayed.
+- **No proactive re-login ahead of the ~24 h session expiry** — the channel only reacts to wire `ret === -14` by ending the poll loop with a rescan prompt; reconnecting means restarting the process.
+- **Replies only inside an inbound context window** — every send echoes an inbound `context_token`; the agent cannot initiate a WeChat message on its own.
+- **The wire protocol comes from public reverse-engineering, not a live-server contract** — a divergent field fails loud as `ILINK_PROTOCOL` rather than degrading silently; the first login against Tencent's real server is the standing verification point, in particular whether `qrcode_img_content` is QR-encodable text as assumed ([evidence](../../../.agents/notes/implemented/feature/2026-08-15-wechat-clawbot-channel.md)).

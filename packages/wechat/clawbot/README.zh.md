@@ -1,0 +1,85 @@
+# @deepseek-ai/dsh-wechat-clawbot
+
+[English](README.md) | 中文
+
+微信 ClawBot 通道插件：通过腾讯 iLink bot HTTP API（`ilinkai.weixin.qq.com`）把一个运行中的 dsh 应用接到一个微信个人号上。挂载后它在 stderr 渲染登录二维码，等待扫码确认，然后长轮询微信入站消息，为每个微信联系人驱动一个 dsh agent（智能体），并把每个轮次最终的 assistant 文本发回对话。
+
+这是核心 `agents` 注册表与 `agentDefaultModel` 选择之上的通道 **Consumer**，不是能力 seam：它不定义服务、不为其他插件注册任何东西、不占有任何 `ctx` 键——与 `@deepseek-ai/dsh-acp` 拓扑相同（[设计](../../../.agents/notes/implemented/feature/2026-08-15-wechat-clawbot-channel.md)）。它转发的所有模型可见内容都是核心会话日志本就记录的普通 `user/message`，因此它不贡献自己的会话事件。
+
+## 扫码登录
+
+1. `GET /ilink/bot/get_bot_qrcode?bot_type=3` 返回轮询键与 `qrcode_img_content`；通道用 `uqr` 把该内容渲染为 stderr 上的 Unicode 二维码块，并打印一行携带原始内容的提示，作为块字符渲染不佳的终端的兜底。
+2. 每隔 `statusPollIntervalMs` 轮询一次 `GET /ilink/bot/get_qrcode_status`，直到用户在微信里确认。确认后的扫码返回 `bot_token`（此后作为 `authorization: Bearer …` 发送），并可能通过 `baseurl` 迁移 API 基址。
+3. `scanTimeoutMs` 内未确认则登录以 `ILINK_TIMEOUT` 失败；等待期间 Ctrl-C 属正常关停路径，不算失败。
+
+bot token 只存在于进程内、从不持久化：每次进程启动都要重新扫码；之后任何时刻遇到 wire `ret === -14`（`ILINK_SESSION_EXPIRED`）都会结束轮询循环，并在 stderr 提示重启并重扫。
+
+## 消息流
+
+`POST /ilink/bot/getupdates` 用服务器下发的 cursor 长轮询；服务器约 35 秒挂起后返回空批次属正常返回。通道跳过 bot 自身回显（`message_type === 2`），并静默丢弃缺少 wire 合法用户 id（`from_user_id`，回退 `ilink_user_id`）、缺少 `context_token`、或没有任何非空 `type === 1` 文本项的消息。每条被接受的消息进入其发送者的 FIFO 回复链：首条消息创建该联系人的 agent（会话 id `session-wechat-<uuid>`），后续消息复用，不同联系人并发进行。回复取该轮次最后一条非空 assistant 文本，经 `POST /ilink/bot/sendmessage` 发送并按协议要求回带入站 `context_token`；无 assistant 文本的轮次不发送任何内容，发送失败只丢弃该条回复（stderr 警告），不丢弃对话。轮询失败按 `retryInitialMs` 到 `retryMaxMs` 指数退避，成功后复位。卸载插件时取消进行中的轮次、排空回复链、再 dispose（资源释放）各 agent。
+
+## 配置
+
+| 键 | 默认值 | 含义 |
+|---|---|---|
+| `baseURL` | `https://ilinkai.weixin.qq.com` | iLink 端点基址；确认扫码后可能被 wire `baseurl` 迁移。 |
+| `scanTimeoutMs` | `600000` | 用户扫码并确认的总时间窗。 |
+| `statusPollIntervalMs` | `2000` | 两次 `get_qrcode_status` 轮询之间的停顿。 |
+| `pollTimeoutMs` | `50000` | 单次 `getupdates` 长轮询的客户端上限；必须超过服务器约 35 秒的挂起。 |
+| `requestTimeoutMs` | `15000` | 其余所有请求的上限。 |
+| `retryInitialMs` | `2000` | 轮询失败后的首个重试间隔；每连续失败一次翻倍。 |
+| `retryMaxMs` | `300000` | 重试间隔封顶。 |
+
+```yaml
+- id: wechat-clawbot
+  name: '@deepseek-ai/dsh-wechat-clawbot'
+```
+
+## 协议端点
+
+| 端点 | 方法 | 用途 |
+|---|---|---|
+| `/ilink/bot/get_bot_qrcode?bot_type=3` | GET | 获取登录二维码（轮询键 + 待渲染内容）。 |
+| `/ilink/bot/get_qrcode_status?qrcode=…` | GET | 轮询扫码确认；确认后返回 `bot_token`（可选 `baseurl`）。 |
+| `/ilink/bot/getupdates` | POST | 携带 `get_updates_buf` cursor 长轮询入站消息。 |
+| `/ilink/bot/sendmessage` | POST | 发送一条文本回复并回带入站 `context_token`。 |
+
+每个请求都携带 `AuthorizationType: ilink_bot_token` 与每次重新生成的随机 base64 `X-WECHAT-UIN`；POST 请求体携带 `base_info.channel_version: '1.0.2'`；token 采纳后经 `authorization: Bearer …` 发送。
+
+## 错误
+
+客户端的每个失败都是带一个 `IlinkErrorCode` 标签的 `IlinkError`：
+
+| 代码 | 含义 |
+|---|---|
+| `ILINK_HTTP` | 传输失败或非 2xx 状态。 |
+| `ILINK_PROTOCOL` | 响应体不是该端点承诺的 JSON。 |
+| `ILINK_API` | wire `ret` 为非零应用错误。 |
+| `ILINK_SESSION_EXPIRED` | wire `ret === -14`：bot token 已失效，需重扫。 |
+| `ILINK_ABORTED` | 调用方的 signal 中止了请求。 |
+| `ILINK_TIMEOUT` | 客户端自身的截止时间（或扫码时间窗）已到。 |
+
+## 模型体验
+
+### 入站微信文本
+
+#### 模型看到的内容
+
+每条被接受的微信消息成为一条 `source: { kind: 'user' }` 的 `user/message`，其唯一文本块是按换行拼接的非空 `type === 1` 文本项——没有通道包装，也没有微信 id 或 `context_token`。回复方向不添加任何内容：该轮次最终的 assistant 文本在会话之外发往微信，投递确认与发送失败都不进入上下文。
+
+#### Token 影响
+
+取决于数据：每条被接受的微信文本对应一条用户消息，在该联系人的会话历史中保留至通道生命周期结束；通道自身不施加上限也不做压缩（compaction）。
+
+#### KV Cache 影响
+
+在单个联系人的会话内仅追加：每条新微信消息位于可复用请求前缀之后。不同微信联系人驱动各自独立的 agent（`session-wechat-<uuid>`），其请求相互独立、不共享前缀。
+
+## 已知限制与暂缓事项
+
+- **仅支持文本** —— 非文本 `item_list` 项（图片、语音、视频、文件）被忽略；没有文本项的消息被丢弃且不回复。
+- **无输入中提示** —— 联系人在发出消息与收到回复之间看不到任何状态。
+- **bot token 与轮询 cursor 只存在于进程内** —— 不持久化任何状态，因此每次重启都要重新扫码，进程停机期间到达的消息不会补投。
+- **不在约 24 小时会话到期前主动重连** —— 通道只对 wire `ret === -14` 作出反应：结束轮询循环并提示重扫；重新连接意味着重启进程。
+- **只能在入站上下文窗口内回复** —— 每次发送都回带入站 `context_token`；agent 无法主动发起微信消息。
+- **wire 协议来自公开逆向拆解，而非与真实服务器的约定** —— 字段有出入时以 `ILINK_PROTOCOL` 显式失败而非静默降级；对腾讯真实服务器的首次登录是长期有效的验证点，尤其是 `qrcode_img_content` 是否如假设那样是可编码为二维码的文本（[依据](../../../.agents/notes/implemented/feature/2026-08-15-wechat-clawbot-channel.md)）。

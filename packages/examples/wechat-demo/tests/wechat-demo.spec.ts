@@ -20,7 +20,13 @@ import * as wechatDemo from '../src/index.ts'
 const LINKED_LINE = 'wechat-clawbot: WeChat linked; forwarding messages to the agent\n'
 
 const disposers: (() => Promise<void>)[] = []
-const savedEnv: { DSH_HOME?: string; DSH_AGENTS_HOME?: string } = {}
+// `string | undefined` (not optional properties): the values come straight
+// from `process.env` reads, which `exactOptionalPropertyTypes` refuses to
+// assign into optional `string` slots.
+const savedEnv: { DSH_HOME: string | undefined; DSH_AGENTS_HOME: string | undefined } = {
+  DSH_HOME: undefined,
+  DSH_AGENTS_HOME: undefined,
+}
 const originalStderr = wechatClawbot.internals.stderr
 
 /** Everything the channel wrote to its substituted stderr. */

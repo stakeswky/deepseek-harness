@@ -2,4 +2,22 @@
 
 English | [中文](README.zh.md)
 
-A WeChat personal-account bot: scan a terminal QR code in WeChat and chat with a DeepSeek-powered agent. Put `DEEPSEEK_API_KEY` in the gitignored root `.env`, start it from the repository root with `pnpm run demo:wechat`, and scan the QR code printed on stderr.
+A WeChat personal-account bot: scan a terminal QR code in WeChat and chat with a DeepSeek-powered agent. This directory owns the runnable `cordis.yml` composition and its replay overlay; the app and bin live in [`packages/examples/wechat-demo`](../../packages/examples/wechat-demo/README.md), the channel semantics in [`packages/wechat/clawbot`](../../packages/wechat/clawbot/README.md).
+
+## Run it
+
+```sh
+# repo root .env (gitignored) or exported env:
+#   DEEPSEEK_API_KEY=sk-…
+pnpm run demo:wechat
+```
+
+1. The bin prints a QR code on stderr (stdout stays empty). Open WeChat on the phone that owns the personal account you want to turn into the bot, use Scan, and confirm the login.
+2. After the `wechat-clawbot: WeChat linked` line, have another WeChat account send that account a text message; the agent's reply arrives in the same chat. Each contact gets an independent agent and session, persisted as JSONL under `./.sessions`.
+3. Ctrl-C exits cleanly: the channel stops polling, live turns cancel, and sessions flush before the process ends.
+
+The boot reaches the QR prompt without any key, but replies need a real `DEEPSEEK_API_KEY`. The linked bot session is process-local and expires server-side after roughly a day; restart and rescan to reconnect ([channel limitations](../../packages/wechat/clawbot/README.md#known-limitations-and-deferred-work)).
+
+## Tests
+
+The keyless snapshot and smoke lane replays this same tree against a scripted iLink mock and the mock LLM server: `DSH_ILINK_BASE_URL` redirects the channel, and [`cordis.snapshot.yml`](cordis.snapshot.yml) points the DeepSeek adapter at the mock so replay needs no key or network. The real-model e2e self-skips without `DEEPSEEK_API_KEY`. Run the shipped scenario with `pnpm run test:snapshot -t wechat`.
