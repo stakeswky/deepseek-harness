@@ -428,6 +428,15 @@ describe('ConversationHub', () => {
     expect(sendText).toHaveBeenLastCalledWith('user-1', 'token-1', 'echo: third')
   })
 
+  it('renders a non-Error sendmessage rejection with its string form', async () => {
+    const { hub, sendText, writes } = makeHub()
+    sendText.mockRejectedValueOnce('socket hang up')
+    hub.enqueue(inbound())
+    await settle()
+
+    expect(writes).toEqual(['wechat-clawbot: sendmessage failed; reply dropped: socket hang up\n'])
+  })
+
   it('silently drops wire-invalid messages without creating agents', async () => {
     const { hub, registry, sendText, writes } = makeHub()
     const { from_user_id: _droppedId, ...noUserId } = inbound()

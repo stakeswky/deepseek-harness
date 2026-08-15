@@ -2,7 +2,7 @@ import { renderUnicodeCompact } from 'uqr'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { IlinkClient, IlinkError } from '../src/ilink.ts'
 import type { IlinkClientOptions } from '../src/ilink.ts'
-import { loginViaQrcode } from '../src/login.ts'
+import { loginViaQrcode, sleep } from '../src/login.ts'
 import type { LoginIo, LoginOptions } from '../src/login.ts'
 import type { IlinkQrcodeStatus } from '../src/types.ts'
 
@@ -209,5 +209,16 @@ describe('loginViaQrcode', () => {
     expect(result).toBeInstanceOf(IlinkError)
     expect((result as IlinkError).code).toBe('ILINK_TIMEOUT')
     expect(writes.some(chunk => chunk.includes('WeChat linked'))).toBe(false)
+  })
+})
+
+describe('sleep', () => {
+  it('rejects with the standard AbortError when the signal is already aborted with a non-Error reason', async () => {
+    const controller = new AbortController()
+    controller.abort('caller stop token')
+
+    const outcome = sleep(2_000, controller.signal)
+    await expect(outcome).rejects.toMatchObject({ name: 'AbortError' })
+    expect(vi.getTimerCount()).toBe(0)
   })
 })

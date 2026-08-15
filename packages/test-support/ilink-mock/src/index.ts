@@ -112,6 +112,7 @@ export async function startIlinkMock(script: IlinkMockScript = {}): Promise<Ilin
   }
 
   const server = createServer((request, response) => {
+    /* v8 ignore next -- node:http always sets url on server-received requests; the ?? narrows its client-side-optional type. */
     const path = request.url ?? ''
     paths.push(path)
     const chunks: Buffer[] = []

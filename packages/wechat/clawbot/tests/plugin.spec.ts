@@ -251,6 +251,35 @@ describe('wechat-clawbot plugin mount', () => {
     await fiber.dispose()
   })
 
+  it('stays silent when the awaited Loader settlement fails after teardown began', async () => {
+    const { ctx, writes } = bench()
+    const gate: PromiseWithResolvers<void> = Promise.withResolvers()
+    ctx.provide('loader', { await: () => gate.promise } as never)
+    const fiber = mount(ctx)
+    await fiber
+
+    const disposal = fiber.dispose()
+    await drainEventLoop()
+    expect(mountedRuntime().stopped).toBe(true)
+    gate.reject(new Error('loader settlement failed'))
+    await disposal
+    await drainEventLoop()
+
+    expect(writes.some(chunk => chunk.includes('channel failed'))).toBe(false)
+  })
+
+  it('renders a non-Error channel failure through its string form', async () => {
+    const { ctx, writes } = bench()
+    const gate: PromiseWithResolvers<void> = Promise.withResolvers()
+    ctx.provide('loader', { await: () => gate.promise } as never)
+    await mount(ctx)
+
+    gate.reject('loader exploded')
+    await drainEventLoop()
+
+    expect(writes).toContain('wechat-clawbot: channel failed: loader exploded\n')
+  })
+
   it('reports a terminal login failure once and still disposes cleanly', async () => {
     const { ctx, writes } = bench(500)
     const fiber = mount(ctx)
