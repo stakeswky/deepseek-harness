@@ -37,7 +37,7 @@ export interface WechatLaunchOptions {
 }
 
 /** Captured child outcome after {@link WechatRunHandle.stop}. */
-export interface WechatRunResult {
+interface WechatRunResult {
   /** Child exit code; `null` when the child died to a signal. */
   exitCode: number | null
   /** Complete captured stdout (the bin contract keeps it empty). */
