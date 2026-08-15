@@ -52,6 +52,21 @@ export function extractText(message: IlinkIncomingMessage): string {
 }
 
 /**
+ * The contact a message belongs to.
+ * @param message - one inbound wire message.
+ * @returns the peer id, or `undefined` when the wire carried none.
+ */
+export function resolvePeerId(message: IlinkIncomingMessage): string | undefined {
+  const from = typeof message.from_user_id === 'string' && message.from_user_id.length > 0
+    ? message.from_user_id
+    : undefined
+  if (from !== undefined) return from
+  return typeof message.ilink_user_id === 'string' && message.ilink_user_id.length > 0
+    ? message.ilink_user_id
+    : undefined
+}
+
+/**
  * Aggregate the last assistant text and final turn outcome after `firstSeq`.
  * @param events - the session's event log.
  * @param firstSeq - first sequence number of the observed interval.
@@ -99,13 +114,8 @@ export class ConversationHub {
    */
   enqueue(message: IlinkIncomingMessage): void {
     if (this.stopped) return
+    const userId = resolvePeerId(message)
     // Wire boundary: field presence AND type are unproven, so narrow explicitly.
-    const from = typeof message.from_user_id === 'string' && message.from_user_id.length > 0
-      ? message.from_user_id
-      : undefined
-    const userId = from ?? (typeof message.ilink_user_id === 'string' && message.ilink_user_id.length > 0
-      ? message.ilink_user_id
-      : undefined)
     const contextToken = typeof message.context_token === 'string' && message.context_token.length > 0
       ? message.context_token
       : undefined
