@@ -19,6 +19,9 @@ const NAME = 'dsh-wechat-demo'
 /* v8 ignore start -- thin self-executing composition over the unit-tested
    dsh-app-boot helpers; exercised end-to-end by the snapshot suite and the
    built-bin smoke */
+// Every demo bin owns this boot preamble outright (acp-demo is the template);
+// extracting it would put a shared facade between self-contained entry points.
+/* jscpd:ignore-start */
 installFailLoud(NAME)
 const snapshotMode = process.env['DSH_SNAPSHOT']
 if (snapshotMode !== 'replay') loadEnv(NAME)
@@ -33,6 +36,7 @@ if (snapshotMode !== undefined) {
     void ctx.fiber.dispose().then(() => { process.exit(0) })
   })
 }
+/* jscpd:ignore-end */
 // Ctrl-C / a supervisor stop disposes the tree — the channel stops polling,
 // live turns cancel, and persistence flushes — then exits 0. A repeat signal
 // skips that drain and force-kills a stuck teardown.

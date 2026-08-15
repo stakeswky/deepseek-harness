@@ -60,6 +60,9 @@ export function extractText(message: IlinkIncomingMessage): string {
  * @returns the last non-empty assistant text and whether the final turn errored.
  */
 export function summarize(events: readonly SessionEvent[], firstSeq: number): { text: string; errored: boolean } {
+  // The scan skeleton matches the headless bundle's summarize; the JSDoc above
+  // records why the channel keeps its own copy instead of sharing a facade.
+  /* jscpd:ignore-start */
   let started = false
   let text = ''
   let errored = false
@@ -80,6 +83,7 @@ export function summarize(events: readonly SessionEvent[], firstSeq: number): { 
     if (event.type === 'turn/end') errored = event.data.reason.kind === 'error'
   }
   return { text, errored }
+  /* jscpd:ignore-end */
 }
 
 /** Maps WeChat users to agents and serializes each user's replies. */

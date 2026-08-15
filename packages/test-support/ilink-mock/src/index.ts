@@ -147,6 +147,9 @@ export async function startIlinkMock(script: IlinkMockScript = {}): Promise<Ilin
         firstSend.resolve()
         return
       }
+      // Every test-support mock server shares this 404 tail and close/listen
+      // plumbing (llm-mock-server is the template); each mock stays self-contained.
+      /* jscpd:ignore-start */
       response.writeHead(404)
       response.end()
     })
@@ -165,6 +168,7 @@ export async function startIlinkMock(script: IlinkMockScript = {}): Promise<Ilin
       resolveListen()
     })
   })
+  /* jscpd:ignore-end */
 
   const address = server.address() as AddressInfo
   return {
