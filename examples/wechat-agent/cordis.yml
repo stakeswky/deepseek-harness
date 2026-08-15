@@ -1,0 +1,32 @@
+# WeChat personal-account bot over Tencent's iLink ClawBot API. The bin loads
+# the gitignored root .env before this config. This tree has no stdout logger
+# or HMR because stdout stays empty; the terminal QR code and channel
+# diagnostics ride stderr.
+
+# The DeepSeek adapter. Shipped default: full thinking at max effort on every
+# request; exact-model resolution materializes request defaults before logging.
+- id: llm-deepseek
+  name: '@deepseek-ai/dsh-llm-deepseek'
+  config:
+    thinking: enabled
+    reasoningEffort: max
+    models:
+      - id: deepseek-v4-flash
+      - id: deepseek-v4-pro
+
+# The WeChat demo app: agent spine + default model + JSONL persistence + the
+# ClawBot channel. Pure conversation — no bash or filesystem tools are
+# composed, so replies come from the model alone.
+# Persistence root: $DSH_SNAPSHOT_SESSIONS_ROOT when the snapshot harness sets
+# it (so it can harvest / isolate the log), else ./.sessions for the demo.
+# DSH_ILINK_BASE_URL points tests and keyless smokes at a mock iLink server;
+# unset, the channel talks to Tencent's public endpoint.
+- id: wechat-agent
+  name: '@deepseek-ai/dsh-wechat-demo'
+  config:
+    provider: deepseek-official
+    model: deepseek-v4-pro
+    persistenceRoot: !!js process.env.DSH_SNAPSHOT_SESSIONS_ROOT ?? './.sessions'
+    persona: You are a WeChat assistant powered by the {{model}} model. Reply in plain text without markdown, and keep answers short enough for a chat window.
+    wechat:
+      baseURL: !!js "process.env.DSH_ILINK_BASE_URL ?? 'https://ilinkai.weixin.qq.com'"

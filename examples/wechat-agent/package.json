@@ -1,0 +1,7 @@
+{
+  "name": "wechat-agent-example",
+  "description": "Runnable demo: a WeChat personal-account bot over the iLink ClawBot channel",
+  "private": true,
+  "version": "0.0.1",
+  "type": "module"
+}

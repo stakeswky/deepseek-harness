@@ -97,6 +97,9 @@
       "@deepseek-ai/dsh-agent/invariant": ["./packages/core/agent/src/invariant.ts"],
       "@deepseek-ai/dsh-scope/invariant": ["./packages/core/scope/src/invariant.ts"],
       "@deepseek-ai/dsh-agent-loop/invariant": ["./packages/core/agent-loop/src/invariant.ts"],
+      // The wechat group dir drops the group prefix (clawbot, not
+      // wechat-clawbot), so the generic dsh-*/invariant list below cannot map it.
+      "@deepseek-ai/dsh-wechat-clawbot/invariant": ["./packages/wechat/clawbot/src/invariant.ts"],
       "@deepseek-ai/dsh-*/invariant": [
         "./packages/core/*/src/invariant.ts",
         "./packages/prompt/*/src/invariant.ts",
@@ -226,6 +229,8 @@
       "@deepseek-ai/dsh-sdk-client": ["./packages/sdk/client/src"],
       "@deepseek-ai/dsh-sdk-protocol": ["./packages/sdk/protocol/src"],
       "@deepseek-ai/dsh-sdk-jsonrpc-server": ["./packages/sdk/server/src"],
+      // Same for the wechat group dir (clawbot, not wechat-clawbot).
+      "@deepseek-ai/dsh-wechat-clawbot": ["./packages/wechat/clawbot/src"],
       "@deepseek-ai/dsh-*": [
         "./packages/core/*/src",
         "./packages/prompt/*/src",
