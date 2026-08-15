@@ -1,8 +1,9 @@
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { parseState, resolveStateSpec, serializeState } from '../src/state.ts'
-import type { SessionState } from '../src/state.ts'
+import { parseState, resolveStateSpec, serializeState, SessionStateStore } from '../src/state.ts'
+import type { SessionState, StateLoad } from '../src/state.ts'
 
 /** A stored session with every field populated. */
 const session: SessionState = { botToken: 'bot-token', baseURL: 'https://ilink.test', cursor: 'cursor-1' }
@@ -19,9 +20,34 @@ function reasonOf(text: string): string {
   return parsed.reason
 }
 
-afterEach(() => {
+/** The refusal reason from a load; fails when the load reported anything else. */
+function refusalOf(load: StateLoad): string {
+  if (load.kind !== 'unusable') throw new Error(`expected an unusable document, got ${load.kind}`)
+  return load.reason
+}
+
+const cleanups: Array<() => Promise<void>> = []
+
+afterEach(async () => {
   vi.unstubAllEnvs()
+  while (cleanups.length > 0) await cleanups.pop()!()
 })
+
+/** A temporary directory removed after the test that made it. */
+async function tempDir(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-wechat-state-'))
+  cleanups.push(() => rm(dir, { recursive: true, force: true }))
+  return dir
+}
+
+/**
+ * A store whose document sits one level below a fresh temporary directory, so
+ * the directory the store creates is the one under assertion.
+ */
+async function tempStore(): Promise<{ store: SessionStateStore; filename: string }> {
+  const filename = join(await tempDir(), 'nested', 'session.json')
+  return { store: new SessionStateStore(resolveStateSpec({ statePath: filename })), filename }
+}
 
 describe('resolveStateSpec', () => {
   it('defaults the document to the versioned directory under the harness home', () => {
@@ -101,5 +127,74 @@ describe('parseState', () => {
   it('rejects a non-string baseURL and one that is not an absolute URL', () => {
     expect(reasonOf(document({ baseURL: 42 }))).toBe('baseURL is not an absolute URL')
     expect(reasonOf(document({ baseURL: 'not a url' }))).toBe('baseURL is not an absolute URL')
+  })
+})
+
+describe('SessionStateStore', () => {
+  it('reports an absent document without creating one', async () => {
+    const { store, filename } = await tempStore()
+    expect(await store.load()).toEqual({ kind: 'absent' })
+    await expect(stat(filename)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('round-trips a session through an owner-only document in an owner-only directory', async () => {
+    const { store, filename } = await tempStore()
+    await store.save(session)
+    if (process.platform !== 'win32') {
+      expect((await stat(filename)).mode & 0o777).toBe(0o600)
+      expect((await stat(dirname(filename))).mode & 0o777).toBe(0o700)
+    }
+    expect(await store.load()).toEqual({ kind: 'loaded', state: session })
+  })
+
+  it('replaces the document with the later save', async () => {
+    const { store, filename } = await tempStore()
+    const advanced: SessionState = { ...session, cursor: 'cursor-2' }
+    await store.save(session)
+    await store.save(advanced)
+    expect(await readFile(filename, 'utf8')).toBe(serializeState(advanced))
+    expect(await store.load()).toEqual({ kind: 'loaded', state: advanced })
+  })
+
+  it('reports a corrupt document as unusable instead of throwing', async () => {
+    const { store, filename } = await tempStore()
+    await store.save(session)
+    await writeFile(filename, '{ truncated', { mode: 0o600 })
+    expect(await store.load()).toEqual({ kind: 'unusable', reason: 'the document is not JSON' })
+  })
+
+  it.skipIf(process.platform === 'win32')('reports a document readable beyond its owner as unusable', async () => {
+    const { store, filename } = await tempStore()
+    await store.save(session)
+    await chmod(filename, 0o644)
+    const reason = refusalOf(await store.load())
+    expect(reason).toContain('mode 644')
+    expect(reason).toContain(`chmod 600 ${filename}`)
+  })
+
+  it('clears the document and tolerates an absent one', async () => {
+    const { store, filename } = await tempStore()
+    await store.save(session)
+    await store.clear()
+    await expect(stat(filename)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(store.clear()).resolves.toBeUndefined()
+  })
+
+  it('propagates a read that fails for a reason other than absence', async () => {
+    // Present but unreadable as a file: absence means "no stored session", and
+    // reporting this one as absent would hide a broken state directory.
+    const filename = join(await tempDir(), 'session.json')
+    await mkdir(filename, { mode: 0o700 })
+    const store = new SessionStateStore(resolveStateSpec({ statePath: filename }))
+    await expect(store.load()).rejects.toThrow(/EISDIR/)
+  })
+
+  it.skipIf(process.platform === 'win32')('propagates a save whose directory cannot be created', async () => {
+    const occupied = join(await tempDir(), 'occupied')
+    await writeFile(occupied, 'a regular file\n')
+    // A file-valued ancestor can never become a directory, so the token has
+    // nowhere to land; POSIX names that ENOTDIR, Windows reports it otherwise.
+    const store = new SessionStateStore(resolveStateSpec({ statePath: join(occupied, 'nested', 'session.json') }))
+    await expect(store.save(session)).rejects.toThrow(/ENOTDIR/)
   })
 })

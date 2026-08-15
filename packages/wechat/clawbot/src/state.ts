@@ -4,7 +4,9 @@
  * @module @deepseek-ai/dsh-wechat-clawbot/state
  */
 
-import { join, resolve } from 'node:path'
+import { mkdir, readFile, rm, stat } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
+import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 
 /** Directory segment owning this channel's durable files under the harness home. */
@@ -24,6 +26,9 @@ const STATE_FILE = 'session.json'
  * `.lock`: `withFileLock` owns that name for its own short-lived writer lock.
  */
 const LOCK_SUFFIX = '.instance-lock'
+
+/** Permission bits that must be clear on a document holding a bot token. */
+const GROUP_OTHER_BITS = 0o077
 
 /** The channel session worth surviving a restart. */
 export interface SessionState {
@@ -102,4 +107,75 @@ export function parseState(text: string): StateParse {
   if (typeof botToken !== 'string' || botToken.length === 0) return { reason: 'botToken is missing' }
   if (typeof baseURL !== 'string' || !URL.canParse(baseURL)) return { reason: 'baseURL is not an absolute URL' }
   return { state: { botToken, baseURL, cursor: typeof cursor === 'string' ? cursor : '' } }
+}
+
+/** Outcome of reading the state document. */
+export type StateLoad =
+  | { readonly kind: 'absent' }
+  | { readonly kind: 'loaded'; readonly state: SessionState }
+  | { readonly kind: 'unusable'; readonly reason: string }
+
+/** True for a missing-file rejection. */
+function isENOENT(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException | null)?.code === 'ENOENT'
+}
+
+/**
+ * Report a state document that others can read: it carries a bot token, so a
+ * loosened mode is a standing credential leak. Unlike the hand-authored
+ * credentials document this is a rebuildable cache, so the caller rescans
+ * instead of refusing to start; the next save restores 0600 on a new inode.
+ * @param filename - the document to check.
+ * @returns the reason it is unusable, or `undefined` when the mode is owner-only.
+ */
+async function ownerOnlyReason(filename: string): Promise<string | undefined> {
+  /* v8 ignore next -- POSIX coverage cannot take the Windows peer; native Windows coverage does. */
+  if (process.platform === 'win32') return undefined
+  /* v8 ignore start -- Windows has no POSIX mode enforcement; POSIX behavior tests enforce this peer. */
+  const mode = (await stat(filename)).mode
+  if ((mode & GROUP_OTHER_BITS) === 0) return undefined
+  return `it is readable beyond its owner (mode ${(mode & 0o777).toString(8)}); run "chmod 600 ${filename}"`
+  /* v8 ignore stop */
+}
+
+/** File-backed {@link SessionState} storage; one instance per mounted channel. */
+export class SessionStateStore {
+  /** @param spec - resolved document and lock paths. */
+  constructor(private readonly spec: StateSpec) {}
+
+  /**
+   * Read the stored session.
+   * @returns absent, the loaded session, or the reason it cannot be used.
+   * @throws when the document exists but cannot be read at all.
+   */
+  async load(): Promise<StateLoad> {
+    let text: string
+    try {
+      text = await readFile(this.spec.filename, 'utf8')
+    } catch (error: unknown) {
+      if (isENOENT(error)) return { kind: 'absent' }
+      throw error
+    }
+    const insecure = await ownerOnlyReason(this.spec.filename)
+    /* v8 ignore next -- Windows reports no POSIX mode to refuse; the POSIX lane covers both arms. */
+    if (insecure !== undefined) return { kind: 'unusable', reason: insecure }
+    const parsed = parseState(text)
+    return 'state' in parsed ? { kind: 'loaded', state: parsed.state } : { kind: 'unusable', reason: parsed.reason }
+  }
+
+  /**
+   * Replace the stored session. No writer lock is taken: the single-instance
+   * lock already excludes a second writer and the rename commit is atomic, so
+   * one would only add an orphan lock file that no restart can reclaim.
+   * @param state - the session to persist.
+   */
+  async save(state: SessionState): Promise<void> {
+    await mkdir(dirname(this.spec.filename), { recursive: true, mode: 0o700 })
+    await writeFileAtomic(this.spec.filename, serializeState(state), { mode: 0o600, dirMode: 0o700 })
+  }
+
+  /** Remove the stored session after the server rejected it. */
+  async clear(): Promise<void> {
+    await rm(this.spec.filename, { force: true })
+  }
 }
