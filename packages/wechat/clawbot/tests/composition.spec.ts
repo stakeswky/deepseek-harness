@@ -64,10 +64,17 @@ afterEach(async () => {
   root = undefined
 })
 
-async function loadYaml(lines: readonly string[]): Promise<Context> {
+/**
+ * Boot a Loader over a cordis.yml written into a fresh temporary root.
+ * @param buildLines - the cordis.yml lines, given the channel state path inside
+ * that root; only this function knows the root, and the channel must be pointed
+ * at it so the composed spine never writes into the developer's harness home.
+ * @returns the booted Context, after the Loader has settled.
+ */
+async function loadYaml(buildLines: (statePath: string) => readonly string[]): Promise<Context> {
   root = await mkdtemp(join(tmpdir(), 'dsh-wechat-clawbot-loader-'))
   const configPath = join(root, 'cordis.yml')
-  await writeFile(configPath, [...lines, ''].join('\n'))
+  await writeFile(configPath, [...buildLines(join(root, 'session.json')), ''].join('\n'))
 
   context = new Context()
   context.baseUrl = pathToFileURL(root).href + '/'
@@ -116,7 +123,8 @@ describe('real Loader composition', () => {
     })
     const writes: string[] = []
     wechatClawbot.internals.stderr = { write: (chunk: string): boolean => { writes.push(chunk); return true } }
-    const loaded = await loadYaml([
+    const ilinkURL = mock.url
+    const loaded = await loadYaml(statePath => [
       "- name: '@deepseek-ai/dsh-llm'",
       "- name: '@deepseek-ai/dsh-session'",
       "- name: '@deepseek-ai/dsh-system-prompt'",
@@ -130,7 +138,8 @@ describe('real Loader composition', () => {
       "- name: '@deepseek-ai/dsh-agent-loop'",
       "- name: '@deepseek-ai/dsh-wechat-clawbot'",
       '  config:',
-      `    baseURL: '${mock.url}'`,
+      `    baseURL: '${ilinkURL}'`,
+      `    statePath: '${statePath}'`,
       '    scanTimeoutMs: 30000',
       '    statusPollIntervalMs: 25',
       '    pollTimeoutMs: 30000',

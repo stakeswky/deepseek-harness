@@ -1,5 +1,8 @@
 /** Plugin entry: schema-config propagation into the channel pieces and HMR-safe disposal. */
 
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { Fiber } from '@deepseek-ai/cordis'
@@ -47,6 +50,9 @@ const LINKED_LINE = 'wechat-clawbot: WeChat linked; forwarding messages to the a
 const originalInternals = { ...plugin.internals }
 
 const disposers: (() => Promise<void>)[] = []
+
+/** Temporary directory holding this test's channel state; replaced per test. */
+let stateHome: string
 
 const unhandled: unknown[] = []
 const onUnhandledRejection = (reason: unknown): void => { unhandled.push(reason) }
@@ -129,9 +135,14 @@ function bench(qrcodeHttpStatus = 200): Bench {
   }
 }
 
-/** Mount the plugin through cordis; the fiber's schema validation fills config defaults. */
+/**
+ * Mount the plugin through cordis; the fiber's schema validation fills config
+ * defaults. Every mount is directed at {@link stateHome}, so the channel's
+ * durable state stays inside this test rather than the developer's harness
+ * home, and no two parallel workers address the same state document.
+ */
 function mount(ctx: Context, config: Partial<plugin.Config> = {}): Fiber & PromiseLike<Fiber> {
-  return ctx.plugin(plugin, config as plugin.Config)
+  return ctx.plugin(plugin, { statePath: join(stateHome, 'session.json'), ...config } as plugin.Config)
 }
 
 /** The runtime instance the mounted plugin constructed, in mount order. */
@@ -141,11 +152,12 @@ function mountedRuntime(index = 0): WechatChannelRuntime {
   return runtime
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   captured.clientOptions.length = 0
   captured.clients.length = 0
   captured.runtimeArgs.length = 0
   captured.runtimes.length = 0
+  stateHome = await mkdtemp(join(tmpdir(), 'dsh-wechat-plugin-'))
   // setImmediate stays real: the unhandled-rejection drain needs live
   // event-loop turns, while deadline/sleep only schedule through setTimeout.
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
@@ -160,6 +172,8 @@ afterEach(async () => {
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   Object.assign(plugin.internals, originalInternals)
+  // After the disposers above, so teardown still sees the state it wrote.
+  await rm(stateHome, { recursive: true, force: true })
   try {
     expect(unhandled).toEqual([])
   } finally {
