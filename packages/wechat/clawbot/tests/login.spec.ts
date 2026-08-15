@@ -176,6 +176,115 @@ describe('loginViaQrcode', () => {
     expect((result as IlinkError).message).toContain('scan window')
   })
 
+  it('retries after a transient status-poll failure and links on the next round', async () => {
+    const client = new IlinkClient(clientOptions)
+    vi.spyOn(client, 'fetchQrcode').mockResolvedValue({ qrcode: 'k', content: 'c' })
+    const poll = vi.spyOn(client, 'pollQrcodeStatus')
+      .mockRejectedValueOnce(new IlinkError('iLink HTTP 500 on /ilink/bot/get_qrcode_status', 'ILINK_HTTP'))
+      .mockResolvedValueOnce({ botToken: 't' })
+    const adopt = vi.spyOn(client, 'adopt')
+    const { io, writes } = captureIo()
+
+    const outcome = observe(loginViaQrcode(client, io, loginOptions))
+    await settle()
+    expect(poll).toHaveBeenCalledTimes(1)
+    expect(writes.some(chunk => chunk.includes('QR status poll failed (iLink HTTP 500 on /ilink/bot/get_qrcode_status); retrying in 2000 ms'))).toBe(true)
+
+    await vi.advanceTimersByTimeAsync(2_000)
+    await settle()
+    expect(await outcome).toBe('resolved')
+    expect(poll).toHaveBeenCalledTimes(2)
+    expect(adopt).toHaveBeenCalledWith('t', undefined)
+    expect(writes.some(chunk => chunk.includes('WeChat linked'))).toBe(true)
+  })
+
+  it('treats a single-request timeout as transient while the scan window is open', async () => {
+    const client = new IlinkClient(clientOptions)
+    vi.spyOn(client, 'fetchQrcode').mockResolvedValue({ qrcode: 'k', content: 'c' })
+    const poll = vi.spyOn(client, 'pollQrcodeStatus')
+      .mockRejectedValueOnce(new IlinkError('iLink request timed out on /ilink/bot/get_qrcode_status', 'ILINK_TIMEOUT'))
+      .mockResolvedValueOnce({ botToken: 't' })
+    const { io, writes } = captureIo()
+
+    const outcome = observe(loginViaQrcode(client, io, loginOptions))
+    await settle()
+    await vi.advanceTimersByTimeAsync(2_000)
+    await settle()
+    expect(await outcome).toBe('resolved')
+    expect(poll).toHaveBeenCalledTimes(2)
+    expect(writes.some(chunk => chunk.includes('QR status poll failed'))).toBe(true)
+  })
+
+  it('keeps retrying transient failures until the scan window elapses', async () => {
+    const client = new IlinkClient(clientOptions)
+    vi.spyOn(client, 'fetchQrcode').mockResolvedValue({ qrcode: 'k', content: 'c' })
+    const poll = vi.spyOn(client, 'pollQrcodeStatus')
+      .mockRejectedValue(new IlinkError('iLink HTTP 502 on /ilink/bot/get_qrcode_status', 'ILINK_HTTP'))
+    const { io, writes } = captureIo()
+
+    const outcome = observe(loginViaQrcode(client, io, { scanTimeoutMs: 5_000, statusPollIntervalMs: 2_000 }))
+    await settle()
+    await vi.advanceTimersByTimeAsync(5_000)
+
+    const result = await outcome
+    expect(result).toBeInstanceOf(IlinkError)
+    expect((result as IlinkError).code).toBe('ILINK_TIMEOUT')
+    expect((result as IlinkError).message).toContain('scan window')
+    // Polls at 0 s, 2 s, and 4 s; every failure warns, and the window elapses mid-pause.
+    expect(poll).toHaveBeenCalledTimes(3)
+    expect(writes.filter(chunk => chunk.includes('QR status poll failed'))).toHaveLength(3)
+  })
+
+  it('rethrows ILINK_SESSION_EXPIRED from the status poll', async () => {
+    const client = new IlinkClient(clientOptions)
+    vi.spyOn(client, 'fetchQrcode').mockResolvedValue({ qrcode: 'k', content: 'c' })
+    vi.spyOn(client, 'pollQrcodeStatus')
+      .mockRejectedValueOnce(new IlinkError('iLink bot session expired; rescan required', 'ILINK_SESSION_EXPIRED'))
+    const { io, writes } = captureIo()
+
+    const result = await observe(loginViaQrcode(client, io, loginOptions))
+    expect(result).toBeInstanceOf(IlinkError)
+    expect((result as IlinkError).code).toBe('ILINK_SESSION_EXPIRED')
+    expect(writes.some(chunk => chunk.includes('poll failed'))).toBe(false)
+  })
+
+  it('renders a non-Error status-poll failure in the retry warning', async () => {
+    const client = new IlinkClient(clientOptions)
+    vi.spyOn(client, 'fetchQrcode').mockResolvedValue({ qrcode: 'k', content: 'c' })
+    vi.spyOn(client, 'pollQrcodeStatus')
+      .mockImplementationOnce(async () => { throw 'wire glitch' })
+      .mockResolvedValueOnce({ botToken: 't' })
+    const { io, writes } = captureIo()
+
+    const outcome = observe(loginViaQrcode(client, io, loginOptions))
+    await settle()
+    expect(writes.some(chunk => chunk.includes('QR status poll failed (wire glitch)'))).toBe(true)
+    await vi.advanceTimersByTimeAsync(2_000)
+    await settle()
+    expect(await outcome).toBe('resolved')
+  })
+
+  it('surfaces the scan-window ILINK_TIMEOUT when the window elapses during the initial QR fetch', async () => {
+    const client = new IlinkClient(clientOptions)
+    vi.spyOn(client, 'fetchQrcode').mockImplementation(signal =>
+      new Promise((_resolve, reject) => {
+        signal?.addEventListener('abort', () => {
+          reject(new IlinkError('iLink request aborted', 'ILINK_ABORTED'))
+        }, { once: true })
+      }))
+    const { io, writes } = captureIo()
+
+    const outcome = observe(loginViaQrcode(client, io, { scanTimeoutMs: 5_000, statusPollIntervalMs: 2_000 }))
+    await settle()
+    await vi.advanceTimersByTimeAsync(5_000)
+
+    const result = await outcome
+    expect(result).toBeInstanceOf(IlinkError)
+    expect((result as IlinkError).code).toBe('ILINK_TIMEOUT')
+    expect((result as IlinkError).message).toContain('scan window')
+    expect(writes).toHaveLength(0)
+  })
+
   it('surfaces ILINK_TIMEOUT when the scan window elapses under a real in-flight request', async () => {
     let calls = 0
     const fetchMock = vi.fn((_url: string, init: RequestInit) => {

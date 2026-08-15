@@ -8,6 +8,7 @@ import { deadline, timeoutOf } from '@deepseek-ai/dsh-timeout'
 import { renderUnicodeCompact } from 'uqr'
 import { IlinkError } from './ilink.ts'
 import type { IlinkClient } from './ilink.ts'
+import type { IlinkQrcode, IlinkQrcodeStatus } from './types.ts'
 
 /** Terminal surface the login flow writes to; tests substitute captures. */
 export interface LoginIo {
@@ -24,6 +25,9 @@ export interface LoginOptions {
 
 /**
  * Run the interactive QR login and install the confirmed token on `client`.
+ * A failed QR fetch is terminal, but a transient status-poll failure (HTTP,
+ * API, protocol, or single-request timeout) only warns and retries on the next
+ * round: the scan window, not one flaky request, bounds the login.
  * @param client - the iLink client to authenticate.
  * @param io - terminal surface for the QR code and progress lines.
  * @param options - login pacing.
@@ -31,12 +35,24 @@ export interface LoginOptions {
  */
 export async function loginViaQrcode(client: IlinkClient, io: LoginIo, options: LoginOptions, signal?: AbortSignal): Promise<void> {
   using guard = deadline(signal, options.scanTimeoutMs, 'ILINK_TIMEOUT')
-  const { qrcode, content } = await underScanWindow(client.fetchQrcode(guard.signal), guard.signal)
+  let qr: IlinkQrcode
+  try {
+    qr = await client.fetchQrcode(guard.signal)
+  } catch (error: unknown) {
+    throw scanWindowElapsed(guard.signal) ?? error
+  }
+  const { qrcode, content } = qr
   io.stderr.write(renderUnicodeCompact(content) + '\n')
   io.stderr.write(`wechat-clawbot: scan the QR code above in WeChat to connect this agent (${content})\n`)
   for (;;) {
-    const status = await underScanWindow(client.pollQrcodeStatus(qrcode, guard.signal), guard.signal)
-    if (status.botToken !== undefined) {
+    let status: IlinkQrcodeStatus | undefined
+    try {
+      status = await client.pollQrcodeStatus(qrcode, guard.signal)
+    } catch (error: unknown) {
+      throwUnlessTransient(error, guard.signal)
+      io.stderr.write(`wechat-clawbot: QR status poll failed (${error instanceof Error ? error.message : String(error)}); retrying in ${options.statusPollIntervalMs} ms\n`)
+    }
+    if (status?.botToken !== undefined) {
       client.adopt(status.botToken, status.baseurl)
       io.stderr.write('wechat-clawbot: WeChat linked; forwarding messages to the agent\n')
       return
@@ -50,23 +66,28 @@ export async function loginViaQrcode(client: IlinkClient, io: LoginIo, options: 
 }
 
 /**
- * Await one client request under the scan-window guard. When the guard's own
- * deadline reason is present, an `ILINK_ABORTED` classification from the
- * client (an abort surfaced without the timeout reason attached) is upgraded
- * to `ILINK_TIMEOUT`; every other failure propagates unchanged.
+ * The scan window's own elapsed deadline recovered off the guard signal,
+ * re-attributed as the login's `ILINK_TIMEOUT`, or `undefined` while the
+ * window is open. The nested client claims the shared `'ILINK_TIMEOUT'` code
+ * for this abort reason as its own request timeout, so attribution comes from
+ * the guard, not from the thrown error's code.
  */
-async function underScanWindow<T>(request: Promise<T>, signal: AbortSignal): Promise<T> {
-  try {
-    return await request
-  } catch (error: unknown) {
-    if (error instanceof IlinkError && error.code === 'ILINK_ABORTED') {
-      const timeout = timeoutOf(signal, 'ILINK_TIMEOUT')
-      if (timeout !== undefined) {
-        throw new IlinkError('QR scan window elapsed before confirmation', 'ILINK_TIMEOUT', { cause: timeout })
-      }
-    }
-    throw error
-  }
+function scanWindowElapsed(signal: AbortSignal): IlinkError | undefined {
+  const timeout = timeoutOf(signal, 'ILINK_TIMEOUT')
+  if (timeout === undefined) return undefined
+  return new IlinkError('QR scan window elapsed before confirmation', 'ILINK_TIMEOUT', { cause: timeout })
+}
+
+/**
+ * Rethrow a status-poll failure that ends the login: the scan window's own
+ * elapsed deadline (as the scan-window `ILINK_TIMEOUT`), an expired session,
+ * or an external abort. Returns for every other failure — a transient error
+ * the caller reports and retries on the next round.
+ */
+function throwUnlessTransient(error: unknown, signal: AbortSignal): void {
+  const elapsed = scanWindowElapsed(signal)
+  if (elapsed !== undefined) throw elapsed
+  if (error instanceof IlinkError && (error.code === 'ILINK_SESSION_EXPIRED' || error.code === 'ILINK_ABORTED')) throw error
 }
 
 /**
@@ -108,7 +129,5 @@ export function sleep(ms: number, signal: AbortSignal): Promise<void> {
  * deadline becomes `ILINK_TIMEOUT`, any other abort `ILINK_ABORTED`.
  */
 function translateDelayAbort(error: unknown, signal: AbortSignal): IlinkError {
-  const timeout = timeoutOf(signal, 'ILINK_TIMEOUT')
-  if (timeout !== undefined) return new IlinkError('QR scan window elapsed before confirmation', 'ILINK_TIMEOUT', { cause: timeout })
-  return new IlinkError('QR login aborted', 'ILINK_ABORTED', { cause: error })
+  return scanWindowElapsed(signal) ?? new IlinkError('QR login aborted', 'ILINK_ABORTED', { cause: error })
 }

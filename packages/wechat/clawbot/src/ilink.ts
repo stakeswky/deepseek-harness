@@ -71,11 +71,13 @@ export class IlinkClient {
   /**
    * Install the token (and optional relocated base URL) a confirmed scan returned.
    * @param botToken - the wire `bot_token`.
-   * @param baseurl - optional wire `baseurl` replacing the configured base.
+   * @param baseurl - optional wire `baseurl` replacing the configured base; a
+   *   value `URL.canParse` rejects is ignored and the current base kept, so a
+   *   malformed wire relocation cannot break every later request.
    */
   adopt(botToken: string, baseurl?: string): void {
     this.token = botToken
-    if (baseurl !== undefined && baseurl.length > 0) this.base = baseurl
+    if (baseurl !== undefined && URL.canParse(baseurl)) this.base = baseurl
   }
 
   /**
@@ -109,7 +111,10 @@ export class IlinkClient {
 
   /**
    * Long-poll for inbound messages. An empty batch after the server's ~35 s
-   * hold is a normal return, not an error.
+   * hold is a normal return, not an error, and may omit `get_updates_buf` (the
+   * previous cursor stays in effect). A batch that DELIVERS messages without a
+   * string `get_updates_buf` is `ILINK_PROTOCOL`: retrying such a batch on the
+   * stale cursor would redeliver it every poll.
    * @param cursor - the last `get_updates_buf`; empty string on the first call.
    * @param signal - optional caller cancellation.
    * @returns the advanced cursor and the inbound batch.
@@ -119,11 +124,14 @@ export class IlinkClient {
       get_updates_buf: cursor,
       base_info: { channel_version: CHANNEL_VERSION },
     }, this.options.pollTimeoutMs, signal)
-    const next = stringField(body, 'get_updates_buf') ?? cursor
+    const next = stringField(body, 'get_updates_buf')
     const record = body as { msgs?: unknown }
     const msgs: unknown[] = Array.isArray(record.msgs) ? record.msgs : []
+    if (next === undefined && msgs.length > 0) {
+      throw new IlinkError('getupdates delivered messages without a get_updates_buf cursor', 'ILINK_PROTOCOL')
+    }
     return {
-      cursor: next,
+      cursor: next ?? cursor,
       messages: msgs.filter((message): message is IlinkIncomingMessage => typeof message === 'object' && message !== null),
     }
   }
@@ -216,9 +224,11 @@ function stringField(body: unknown, key: string): string | undefined {
  * Translate a thrown fetch error, classified by the deadline signal rather than
  * the thrown value (request-phase fetch rejects with the abort reason while the
  * body reader surfaces a bare AbortError). `timeoutOf(signal, 'ILINK_TIMEOUT')`
- * recovering OUR reason means this client's deadline fired; any other abort —
- * an upstream cancel or an outer deadline under nesting — is `ILINK_ABORTED`;
- * a throw with the signal not aborted is a transport failure.
+ * matches by code, so an outer deadline armed with the same `'ILINK_TIMEOUT'`
+ * code (the login scan window) is also claimed here as `ILINK_TIMEOUT`; the
+ * login layer re-checks its own guard to attribute such a timeout to the scan
+ * window. A differently-tagged abort is `ILINK_ABORTED`; a throw with the
+ * signal not aborted is a transport failure.
  */
 function translateAbortOrNetwork(error: unknown, signal: AbortSignal, path: string): IlinkError {
   const timeout = timeoutOf(signal, 'ILINK_TIMEOUT')

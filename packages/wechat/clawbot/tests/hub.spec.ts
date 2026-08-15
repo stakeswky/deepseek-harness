@@ -369,6 +369,53 @@ describe('ConversationHub', () => {
     expect(sendText).toHaveBeenLastCalledWith('user-1', 'token-1', 'echo: fresh')
   })
 
+  it('drops the reply when the registry swaps the agent during the turn', async () => {
+    const { hub, registry, sendText, writes } = makeHub()
+    const gate: PromiseWithResolvers<void> = Promise.withResolvers()
+    registry.createImpl = (options) => {
+      const handle = registry.admit(options.sessionId)
+      // Hold the post-followup idle wait open so the swap lands mid-turn.
+      registry.fakes[0]!.idleGates.set(1, gate.promise)
+      return Promise.resolve(handle)
+    }
+    hub.enqueue(inbound())
+    await settle()
+    const fake = registry.fakes[0]!
+    expect(fake.followups).toEqual(['hello'])
+
+    // The turn is in flight; a separately reloaded agent-loop replaces the instance.
+    registry.live.set(fake.id, asAgent(new FakeAgent(fake.id)))
+    gate.resolve()
+    await settle()
+
+    expect(sendText).not.toHaveBeenCalled()
+    expect(writes).toEqual(['wechat-clawbot: agent was disposed during the turn; dropping reply\n'])
+
+    // The record is gone, so the next message starts a fresh conversation.
+    hub.enqueue(inbound({ item_list: textItems('fresh') }))
+    await settle()
+    expect(registry.created).toHaveLength(2)
+  })
+
+  it('warns for each chained message after the guard drops the conversation', async () => {
+    const { hub, registry, sendText, writes } = makeHub()
+    hub.enqueue(inbound())
+    await settle()
+    const fake = registry.fakes[0]!
+    registry.live.set(fake.id, asAgent(new FakeAgent(fake.id)))
+
+    hub.enqueue(inbound({ item_list: textItems('second') }))
+    hub.enqueue(inbound({ item_list: textItems('third') }))
+    await settle()
+
+    expect(fake.followups).toEqual(['hello'])
+    expect(writes).toEqual([
+      'wechat-clawbot: agent was disposed; dropping message\n',
+      'wechat-clawbot: conversation was dropped; dropping message\n',
+    ])
+    expect(sendText).toHaveBeenCalledTimes(1)
+  })
+
   it('sends nothing when the turn produced no assistant text', async () => {
     const { hub, registry, sendText, writes } = makeHub()
     registry.createImpl = (options) => {

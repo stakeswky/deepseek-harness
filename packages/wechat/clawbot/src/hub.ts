@@ -114,6 +114,7 @@ export class ConversationHub {
     const text = extractText(message)
     if (userId === undefined || contextToken === undefined || text.length === 0) return
     let conversation = this.conversations.get(userId)
+    const first = conversation === undefined
     if (conversation === undefined) {
       // Claim the map slot synchronously so a burst from one user creates one agent.
       const claimed: Conversation = { queue: Promise.resolve() }
@@ -129,8 +130,9 @@ export class ConversationHub {
         this.warn(`conversation setup failed: ${describe(error)}`)
       })
     }
+    const record = conversation
     conversation.queue = conversation.queue
-      .then(() => this.reply(userId, contextToken, text))
+      .then(() => this.reply(record, first, userId, contextToken, text))
       .catch((error: unknown) => { this.warn(`reply failed: ${describe(error)}`) })
   }
 
@@ -174,10 +176,23 @@ export class ConversationHub {
    * interval `firstSeq..idle` to this message relies on the hub's per-user
    * FIFO queue keeping at most one reply in flight per agent. A sendmessage
    * failure drops only this reply (warn), never the conversation.
+   * @param conversation - the queue record this message was enqueued on; a
+   *   record no longer in the map means an earlier chain member dropped the
+   *   conversation, so this message is dropped with a warning.
+   * @param first - whether this message created the record; its only drop
+   *   cause is then its own create failure, which already warned.
    */
-  private async reply(userId: string, contextToken: string, text: string): Promise<void> {
+  private async reply(conversation: Conversation, first: boolean, userId: string, contextToken: string, text: string): Promise<void> {
     if (this.stopped) return
-    const agent = this.conversations.get(userId)?.agent
+    if (this.conversations.get(userId) !== conversation) {
+      if (!first) this.warn('conversation was dropped; dropping message')
+      return
+    }
+    const agent = conversation.agent
+    // The queue chains every reply after the create handlers, so a record
+    // still in the map settled its creation successfully and carries its
+    // agent (a failed create deleted the record before any reply ran).
+    /* v8 ignore next -- unreachable by the queue-order argument above */
     if (agent === undefined) return
     await agent.whenIdle()
     // oxlint-disable-next-line typescript/no-unnecessary-condition -- disposeAll() can flip stopped while the idle wait is awaited.
@@ -199,6 +214,14 @@ export class ConversationHub {
     await agent.whenIdle()
     // oxlint-disable-next-line typescript/no-unnecessary-condition -- disposeAll() can flip stopped while the turn is awaited.
     if (this.stopped) return
+    // The turn's awaits give a separately reloaded agent-loop time to dispose
+    // this agent mid-turn; re-validate before sending so a partial or
+    // interrupted turn's text never reaches WeChat.
+    if (this.deps.agents.get(agent.id) !== agent) {
+      this.conversations.delete(userId)
+      this.warn('agent was disposed during the turn; dropping reply')
+      return
+    }
     const outcome = summarize(agent.session.events, firstSeq)
     if (outcome.errored) this.warn('turn ended with an error')
     if (outcome.text === '') return

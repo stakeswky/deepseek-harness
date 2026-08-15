@@ -162,6 +162,18 @@ describe('IlinkClient QR login requests', () => {
     await client.fetchQrcode()
     expect(call(fetchMock, 1)[0]).toBe('https://ilink.test/ilink/bot/get_bot_qrcode?bot_type=3')
   })
+
+  it('adopt ignores a baseurl that does not parse as a URL and keeps the configured base', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({ ret: 0, qrcode: 'k', qrcode_img_content: 'c' }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const client = new IlinkClient(options)
+    client.adopt('tok', 'not a url')
+    await client.fetchQrcode()
+
+    expect(call(fetchMock)[0]).toBe('https://ilink.test/ilink/bot/get_bot_qrcode?bot_type=3')
+    expect(new Headers(call(fetchMock)[1].headers).get('authorization')).toBe('Bearer tok')
+  })
 })
 
 describe('IlinkClient error taxonomy', () => {
@@ -287,9 +299,23 @@ describe('IlinkClient long-poll updates', () => {
     await expect(new IlinkClient(options).getUpdates('cursor-1')).resolves.toEqual({ cursor: 'cursor-2', messages: [] })
   })
 
-  it('keeps the previous cursor when the wire omits get_updates_buf', async () => {
+  it('keeps the previous cursor when an empty hold omits get_updates_buf', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ ret: 0, msgs: [] })))
     await expect(new IlinkClient(options).getUpdates('cursor-1')).resolves.toEqual({ cursor: 'cursor-1', messages: [] })
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ ret: 0 })))
+    await expect(new IlinkClient(options).getUpdates('cursor-1')).resolves.toEqual({ cursor: 'cursor-1', messages: [] })
+  })
+
+  it('rejects ILINK_PROTOCOL when messages arrive without a get_updates_buf cursor', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ ret: 0, msgs: [{ message_type: 1 }] })))
+    await expect(new IlinkClient(options).getUpdates('c1'))
+      .rejects.toThrow(expect.objectContaining({ name: 'IlinkError', code: 'ILINK_PROTOCOL' }))
+  })
+
+  it('rejects ILINK_PROTOCOL when messages arrive with a non-string get_updates_buf', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ ret: 0, get_updates_buf: 42, msgs: [{ message_type: 1 }] })))
+    await expect(new IlinkClient(options).getUpdates('c1'))
+      .rejects.toThrow(expect.objectContaining({ name: 'IlinkError', code: 'ILINK_PROTOCOL' }))
   })
 
   it('treats a non-array msgs as an empty batch', async () => {
