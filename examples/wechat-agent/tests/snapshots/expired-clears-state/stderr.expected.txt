@@ -1,0 +1,2 @@
+wechat-clawbot: resumed the stored WeChat session; no scan needed
+wechat-clawbot: WeChat session expired; this process's channel has stopped, so restart dsh and rescan the QR code
