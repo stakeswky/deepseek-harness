@@ -44,16 +44,25 @@ async function recordedPid(lockPath: string): Promise<string | undefined> {
  * its owner stopped, so orphan recovery stays an operator action (the stance
  * `@deepseek-ai/dsh-atomic-write` documents for its own writer lock).
  *
+ * Failing here refuses the mount: unlike the state document, which is a cache
+ * a rescan rebuilds, a lock that cannot be taken leaves exclusivity unproven.
+ *
  * @param lockPath - the lock file path.
  * @returns the held lock.
- * @throws when another process already holds it.
+ * @throws when another process already holds it, or the lock cannot be created.
  */
 export async function acquireInstanceLock(lockPath: string): Promise<InstanceLock> {
   await mkdir(dirname(lockPath), { recursive: true, mode: 0o700 })
   try {
     await writeFile(lockPath, `${String(process.pid)}\n`, { mode: 0o600, flag: 'wx' })
   } catch (error: unknown) {
-    if (!isEEXIST(error)) throw error
+    if (!isEEXIST(error)) {
+      throw new Error(
+        `wechat-clawbot: cannot create the single-instance lock at ${lockPath}`
+        + ` (${String((error as NodeJS.ErrnoException).code)})`,
+        { cause: error },
+      )
+    }
     throw new Error(
       `wechat-clawbot: another instance holds ${lockPath} (pid ${await recordedPid(lockPath) ?? 'unknown'}).`
       + ' Stop it first, or delete that file if no such process is running',

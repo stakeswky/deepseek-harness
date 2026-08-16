@@ -25,6 +25,8 @@ export interface RuntimeOptions extends LoginOptions {
 
 /** The durable slice the runtime writes through. */
 export interface ChannelStateSink {
+  /** Absolute path of the document, named by the warning an operator has to act on. */
+  readonly filename: string
   /**
    * Replace the stored session.
    * @param state - session and cursor to persist.
@@ -34,13 +36,16 @@ export interface ChannelStateSink {
   clear(): Promise<void>
 }
 
+/** The two ways a store failure reaches an operator, each with its own consequence. */
+type PersistOperation = 'save' | 'clear'
+
 /** The channel lifecycle: QR login, then long-poll until disposed or expired. */
 export class WechatChannelRuntime {
   private readonly stopController = new AbortController()
   private cursor: string
   private disposal: Promise<void> | undefined
   private readonly deduper: MessageDeduper
-  private persistFailureReported = false
+  private readonly persistFailureReported: Record<PersistOperation, boolean> = { save: false, clear: false }
 
   /**
    * @param client - iLink client; an already-adopted session skips the scan.
@@ -121,7 +126,10 @@ export class WechatChannelRuntime {
           // The stored token died with the server session: leaving it on disk
           // would make every restart resume it, skip the scan, and expire again.
           await this.forget()
-          this.io.stderr.write('wechat-clawbot: WeChat session expired; restart dsh and rescan the QR code\n')
+          this.io.stderr.write(
+            'wechat-clawbot: WeChat session expired;'
+            + " this process's channel has stopped, so restart dsh and rescan the QR code\n",
+          )
           return
         }
         this.io.stderr.write(`wechat-clawbot: poll failed (${error instanceof Error ? error.message : String(error)}); retrying in ${backoffMs} ms\n`)
@@ -157,13 +165,22 @@ export class WechatChannelRuntime {
     }
   }
 
-  /** Warn once per run: a broken store repeats every poll and would flood stderr. */
-  private reportPersistFailure(operation: string, error: unknown): void {
-    if (this.persistFailureReported) return
-    this.persistFailureReported = true
+  /**
+   * Warn once per operation and run: a broken store repeats every poll and
+   * would flood stderr, while a save failure must not silence the clear whose
+   * consequence is the opposite one.
+   */
+  private reportPersistFailure(operation: PersistOperation, error: unknown): void {
+    if (this.persistFailureReported[operation]) return
+    this.persistFailureReported[operation] = true
+    const consequence = operation === 'save'
+      ? 'this run continues but the next start will need a fresh scan'
+      // The rejected token stays on disk, so the next start adopts it, skips
+      // the scan, and expires again until the document is gone.
+      : `the next start will resume the rejected session until ${this.sink.filename} is deleted`
     this.io.stderr.write(
       `wechat-clawbot: could not ${operation} the stored session (${error instanceof Error ? error.message : String(error)});`
-      + ' this run continues but the next start will need a fresh scan\n',
+      + ` ${consequence}\n`,
     )
   }
 }

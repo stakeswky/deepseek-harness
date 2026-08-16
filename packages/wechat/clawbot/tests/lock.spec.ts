@@ -96,9 +96,11 @@ describe('acquireInstanceLock', () => {
     expect(await readFile(lockPath, 'utf8')).toBe(`${FOREIGN_PID}\n`)
   })
 
-  it('propagates a create failure that is not contention', async () => {
+  it('reports a create failure that is not contention in the same form as contention', async () => {
     const lockPath = `${await tempLockPath()}\0invalid`
-    expect(await acquireFailure(lockPath)).toMatch(/null bytes/i)
+    const message = await acquireFailure(lockPath)
+    expect(message).toContain('wechat-clawbot: cannot create the single-instance lock at')
+    expect(message).toContain('ERR_INVALID_ARG_VALUE')
   })
 
   it.skipIf(process.platform === 'win32')('refuses a holder it cannot read, reporting the pid as unknown', async () => {

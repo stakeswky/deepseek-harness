@@ -4,8 +4,8 @@
  * @module @deepseek-ai/dsh-wechat-clawbot/state
  */
 
-import { mkdir, readFile, rm, stat } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
+import { readFile, rm, stat } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 
@@ -15,8 +15,8 @@ const STATE_DIR = 'wechat-clawbot'
 /** Format generation of {@link SessionState} documents; a foreign value is unusable. */
 const STATE_VERSION = 1
 
-/** Directory generation beside {@link STATE_VERSION}; both change together. */
-const STATE_DIR_VERSION = 'v1'
+/** Directory generation, derived from {@link STATE_VERSION} so the two cannot drift. */
+const STATE_DIR_VERSION = `v${String(STATE_VERSION)}`
 
 /** Default document name inside {@link STATE_DIR}. */
 const STATE_FILE = 'session.json'
@@ -143,10 +143,14 @@ export class SessionStateStore {
   /** @param spec - resolved document and lock paths. */
   constructor(private readonly spec: StateSpec) {}
 
+  /** Absolute path of the document, for a warning that has to point an operator at it. */
+  get filename(): string {
+    return this.spec.filename
+  }
+
   /**
    * Read the stored session.
    * @returns absent, the loaded session, or the reason it cannot be used.
-   * @throws when the document exists but cannot be read at all.
    */
   async load(): Promise<StateLoad> {
     let text: string
@@ -154,7 +158,10 @@ export class SessionStateStore {
       text = await readFile(this.spec.filename, 'utf8')
     } catch (error: unknown) {
       if (isENOENT(error)) return { kind: 'absent' }
-      throw error
+      // A directory in its place, a mode this process cannot open, a broken
+      // symlink target: all of them cost a rescan, like every other damaged
+      // cache, rather than failing the mount that reads it.
+      return { kind: 'unusable', reason: `it cannot be read (${String((error as NodeJS.ErrnoException).code)})` }
     }
     const insecure = await ownerOnlyReason(this.spec.filename)
     /* v8 ignore next -- Windows reports no POSIX mode to refuse; the POSIX lane covers both arms. */
@@ -170,7 +177,6 @@ export class SessionStateStore {
    * @param state - the session to persist.
    */
   async save(state: SessionState): Promise<void> {
-    await mkdir(dirname(this.spec.filename), { recursive: true, mode: 0o700 })
     await writeFileAtomic(this.spec.filename, serializeState(state), { mode: 0o600, dirMode: 0o700 })
   }
 

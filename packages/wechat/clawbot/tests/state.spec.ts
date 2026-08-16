@@ -131,6 +131,11 @@ describe('parseState', () => {
 })
 
 describe('SessionStateStore', () => {
+  it('names the document it owns, so a warning can point an operator at it', async () => {
+    const { store, filename } = await tempStore()
+    expect(store.filename).toBe(filename)
+  })
+
   it('reports an absent document without creating one', async () => {
     const { store, filename } = await tempStore()
     expect(await store.load()).toEqual({ kind: 'absent' })
@@ -180,13 +185,21 @@ describe('SessionStateStore', () => {
     await expect(store.clear()).resolves.toBeUndefined()
   })
 
-  it('propagates a read that fails for a reason other than absence', async () => {
+  it('reports a read that fails for a reason other than absence as unusable', async () => {
     // Present but unreadable as a file: absence means "no stored session", and
     // reporting this one as absent would hide a broken state directory.
     const filename = join(await tempDir(), 'session.json')
     await mkdir(filename, { mode: 0o700 })
     const store = new SessionStateStore(resolveStateSpec({ statePath: filename }))
-    await expect(store.load()).rejects.toThrow(/EISDIR/)
+    expect(refusalOf(await store.load())).toBe('it cannot be read (EISDIR)')
+  })
+
+  it.skipIf(process.platform === 'win32')('reports a document this process cannot open as unusable', async () => {
+    const { store, filename } = await tempStore()
+    await store.save(session)
+    await chmod(filename, 0o000)
+    cleanups.push(() => chmod(filename, 0o600))
+    expect(refusalOf(await store.load())).toBe('it cannot be read (EACCES)')
   })
 
   it.skipIf(process.platform === 'win32')('propagates a save whose directory cannot be created', async () => {

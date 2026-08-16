@@ -29,9 +29,17 @@ interface FakeClient {
 
 /** The durable-store slice the runtime writes through, with observable mocks. */
 interface FakeSink {
+  filename: string
   save: Mock<(state: SessionState) => Promise<void>>
   clear: Mock<() => Promise<void>>
 }
+
+/** The stderr line the expiry branch writes; it must say the channel stopped, not just that a rescan is due. */
+const EXPIRED_LINE = 'wechat-clawbot: WeChat session expired;'
+  + " this process's channel has stopped, so restart dsh and rescan the QR code\n"
+
+/** The document path the fake sink reports; clear-failure guidance must name it. */
+const STATE_FILENAME = '/state/wechat-clawbot/v1/session.json'
 
 /** The hub slice the runtime drives, with observable mocks. */
 interface FakeHub {
@@ -82,7 +90,11 @@ interface RuntimeHarness {
 function makeRuntime(overrides: Partial<RuntimeOptions> = {}, restoredCursor?: string): RuntimeHarness {
   const client = makeClient()
   const hub: FakeHub = { enqueue: vi.fn(), disposeAll: vi.fn(() => Promise.resolve()) }
-  const sink: FakeSink = { save: vi.fn((_state: SessionState) => Promise.resolve()), clear: vi.fn(() => Promise.resolve()) }
+  const sink: FakeSink = {
+    filename: STATE_FILENAME,
+    save: vi.fn((_state: SessionState) => Promise.resolve()),
+    clear: vi.fn(() => Promise.resolve()),
+  }
   const writes: string[] = []
   const io: LoginIo = { stderr: { write: (chunk: string) => { writes.push(chunk); return true } } }
   const runtime = new WechatChannelRuntime(
@@ -252,7 +264,7 @@ describe('WechatChannelRuntime', () => {
     await settle()
 
     expect(await outcome).toBe('resolved')
-    expect(writes).toContain('wechat-clawbot: WeChat session expired; restart dsh and rescan the QR code\n')
+    expect(writes).toContain(EXPIRED_LINE)
     expect(client.getUpdates).toHaveBeenCalledTimes(1)
 
     await vi.advanceTimersByTimeAsync(60_000)
@@ -466,7 +478,7 @@ describe('WechatChannelRuntime', () => {
 
     expect(await outcome).toBe('resolved')
     expect(sink.clear).toHaveBeenCalledTimes(1)
-    expect(writes).toContain('wechat-clawbot: WeChat session expired; restart dsh and rescan the QR code\n')
+    expect(writes).toContain(EXPIRED_LINE)
   })
 
   it('warns when dropping the expired session fails', async () => {
@@ -480,7 +492,30 @@ describe('WechatChannelRuntime', () => {
     expect(await outcome).toBe('resolved')
     expect(writes).toContain(
       'wechat-clawbot: could not clear the stored session (store vanished);'
+      + ` the next start will resume the rejected session until ${STATE_FILENAME} is deleted\n`,
+    )
+  })
+
+  it('still reports a failed clear after a failed save silenced nothing else', async () => {
+    // The two failures carry opposite guidance, so one must never mask the
+    // other: a save failure costs a rescan, an unclearable document costs a
+    // restart that resumes the token the server just rejected.
+    const { runtime, client, sink, writes } = makeRuntime()
+    sink.save.mockRejectedValue(new Error('disk full'))
+    sink.clear.mockRejectedValue(new Error('read-only file system'))
+    client.getUpdates.mockImplementationOnce(() =>
+      Promise.reject(new IlinkError('iLink bot session expired; rescan required', 'ILINK_SESSION_EXPIRED')))
+    const outcome = observe(runtime.run())
+    await settle()
+
+    expect(await outcome).toBe('resolved')
+    expect(writes).toContain(
+      'wechat-clawbot: could not save the stored session (disk full);'
       + ' this run continues but the next start will need a fresh scan\n',
+    )
+    expect(writes).toContain(
+      'wechat-clawbot: could not clear the stored session (read-only file system);'
+      + ` the next start will resume the rejected session until ${STATE_FILENAME} is deleted\n`,
     )
   })
 
