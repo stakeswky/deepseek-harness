@@ -12,11 +12,13 @@ This is a channel **Consumer** over the core `agents` registry and `agentDefault
 2. `GET /ilink/bot/get_qrcode_status` is polled every `statusPollIntervalMs` until the user confirms in WeChat. A confirmed scan returns `bot_token` (sent as `authorization: Bearer …` from then on) and may relocate the API base via `baseurl`.
 3. No confirmation within `scanTimeoutMs` fails the login with `ILINK_TIMEOUT`; Ctrl-C during the wait is the ordinary shutdown path, not a failure.
 
-The bot token is process-local and never persisted: every process start requires a fresh scan, and a wire `ret === -14` (`ILINK_SESSION_EXPIRED`) at any later point ends the poll loop with a stderr prompt to restart and rescan.
+A confirmed scan survives the process. The bot token, the adopted base URL, and the latest poll cursor are written atomically to `statePath` at mode `0600`, so the next start resumes that session and continues the poll from the stored cursor with no second scan. A document that is unreadable, malformed, or readable beyond its owner is ignored with one stderr warning and costs a rescan; a stored base URL that differs from the configured `baseURL` wins and is reported on stderr, because it is the base the live session was issued against. A wire `ret === -14` (`ILINK_SESSION_EXPIRED`) at any later point deletes the document and ends the poll loop with a stderr prompt to restart and rescan.
+
+One process at a time owns that document. Mounting takes `<statePath>.instance-lock` before the resume or scan and releases it last during teardown, so a second instance over the same state fails to mount — naming the lock path and the recorded pid — rather than fighting the first for iLink's single live connection.
 
 ## Message flow
 
-`POST /ilink/bot/getupdates` long-polls with a server-issued cursor; an empty batch after the server's ~35 s hold is a normal return. The channel skips the bot's own echoes (`message_type === 2`) and silently drops any message without a wire-valid user id (`from_user_id`, falling back to `ilink_user_id`), a `context_token`, or at least one non-empty `type === 1` text item. Each accepted message enqueues onto its sender's FIFO reply chain: the first message creates that contact's agent (session id `session-wechat-<uuid>`), later ones reuse it, and different contacts proceed concurrently. The reply is the turn's last non-empty assistant text, sent through `POST /ilink/bot/sendmessage` with the inbound `context_token` echoed as the protocol requires; a turn with no assistant text sends nothing, and a failed send drops only that reply (stderr warning), never the conversation. Poll failures back off exponentially from `retryInitialMs` to `retryMaxMs` and reset on success. Unmounting the plugin cancels live turns, drains the reply chains, then disposes the agents.
+`POST /ilink/bot/getupdates` long-polls with a server-issued cursor; an empty batch after the server's ~35 s hold is a normal return. The channel skips the bot's own echoes (`message_type === 2`) and any redelivery the dedupe window already recorded, and silently drops any message without a wire-valid user id (`from_user_id`, falling back to `ilink_user_id`), a `context_token`, or at least one non-empty `type === 1` text item. Each accepted message enqueues onto its sender's FIFO reply chain: the first message creates that contact's agent (session id `session-wechat-<uuid>`), later ones reuse it, and different contacts proceed concurrently. The reply is the turn's last non-empty assistant text, sent through `POST /ilink/bot/sendmessage` with the inbound `context_token` echoed as the protocol requires; a turn with no assistant text sends nothing, and a failed send drops only that reply (stderr warning), never the conversation. Poll failures back off exponentially from `retryInitialMs` to `retryMaxMs` and reset on success. Unmounting the plugin cancels live turns, drains the reply chains, then disposes the agents.
 
 ## Config
 
@@ -29,6 +31,10 @@ The bot token is process-local and never persisted: every process start requires
 | `requestTimeoutMs` | `15000` | Cap for every non-poll request. |
 | `retryInitialMs` | `2000` | First retry delay after a failed poll; doubles per consecutive failure. |
 | `retryMaxMs` | `300000` | Retry delay cap. |
+| `statePath` | `<dshHome>/wechat-clawbot/v1/session.json` | Durable state document holding the bot token, adopted base URL, and poll cursor. |
+| `dshHome` | `$DSH_HOME`, else `~/.dsh` | Harness home resolved when `statePath` is omitted. |
+| `dedupeTtlMs` | `300000` | How long a delivered inbound message stays remembered for duplicate suppression. |
+| `dedupeMaxEntries` | `1000` | Hard cap on remembered inbound messages; the oldest go first. |
 
 ```yaml
 - id: wechat-clawbot
@@ -69,7 +75,7 @@ Each accepted WeChat message becomes one `user/message` with `source: { kind: 'u
 
 #### Token effect
 
-Data-dependent: one user message per accepted WeChat text, retained in that contact's session history for the channel's lifetime; the channel imposes no cap or compaction of its own.
+Data-dependent: one user message per accepted WeChat text, retained in that contact's session history for the channel's lifetime; the channel imposes no cap or compaction of its own. A redelivery the dedupe window recognizes is dropped before it reaches a session, so a message the server sends twice still costs one user message.
 
 #### KV Cache effect
 
@@ -79,10 +85,12 @@ Append-only within one contact's session: each new WeChat message follows the re
 
 - **Text only** — non-text `item_list` items (images, voice, video, files) are ignored, and a message with no text item is dropped without a reply.
 - **No typing indicator** — the contact sees nothing between their message and the reply.
-- **Bot token and poll cursor are process-local** — nothing is persisted, so every restart requires a fresh QR scan, and messages that arrive while the process is down are not replayed.
-- **No proactive re-login ahead of the ~24 h session expiry** — the channel only reacts to wire `ret === -14` by ending the poll loop with a rescan prompt; reconnecting means restarting the process.
+- **The stored session is a plaintext bot token on disk** — `statePath` keeps the token, adopted base URL, and poll cursor at mode `0600` under the harness home so a restart resumes and continues from that cursor; the document is not encrypted, so read access to it is access to the WeChat account until the session ends.
+- **A restart resumes the connection, not the conversations** — every contact gets a new agent and `session-wechat-<uuid>`; the previous session JSONL stays on disk and is never re-entered.
+- **A killed process leaves its instance lock behind** — `<statePath>.instance-lock` is removed by the ordinary teardown only, so `SIGKILL`, a crash, or a second Ctrl-C (which skips the drain and exits 130) leaves it in place and the next start refuses to mount until it is deleted by hand. File age cannot prove the holder stopped, so the lock is never reclaimed automatically.
+- **No proactive re-login ahead of an occasional `-14` session expiry** — the channel only reacts to wire `ret === -14`, by deleting the stored session and ending the poll loop with a rescan prompt; recovering means restarting the process and scanning again.
 - **Replies only inside an inbound context window** — every send echoes an inbound `context_token`; the agent cannot initiate a WeChat message on its own.
-- **At-least-once delivery can duplicate replies** — a `getupdates` that fails client-side (for example on its own timeout) after the server already delivered the batch is retried with the old cursor, so a redelivered message runs a second agent turn and sends a second reply.
+- **At-least-once delivery is absorbed, not eliminated** — a `getupdates` that fails client-side (for example on its own timeout) after the server already delivered the batch is retried with the old cursor; the in-process dedupe window drops that redelivery and the stored cursor covers a restart, but a message carrying neither `msg_id` nor `create_time_ms` cannot be keyed and runs a second agent turn, because a duplicate reply is recoverable where a dropped genuine repeat is not.
 - **No outbound reply length cap** — the turn's final assistant text is sent as-is; an over-limit reply relies on the server failing it loudly as `ILINK_API`, and that reply is then dropped with a stderr warning.
 - **One agent per WeChat contact with no cap** — every new sender creates an agent and session that live until the process exits; nothing bounds how many contacts (and agents) accumulate.
 - **The wire protocol comes from public reverse-engineering, not a live-server contract** — a divergent field fails loud as `ILINK_PROTOCOL` rather than degrading silently; the first login against Tencent's real server is the standing verification point, in particular whether `qrcode_img_content` is QR-encodable text as assumed ([evidence](../../../.agents/notes/implemented/feature/2026-08-15-wechat-clawbot-channel.md)).

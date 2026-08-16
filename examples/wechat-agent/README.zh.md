@@ -14,9 +14,9 @@ pnpm run demo:wechat
 
 1. bin 在 stderr 打印二维码（stdout 保持为空）。在持有你想变成 bot 的微信个人号的手机上打开微信，用「扫一扫」扫码并确认登录。
 2. 出现 `wechat-clawbot: WeChat linked` 行后，用另一个微信号给该账号发一条文本消息；agent 的回复会出现在同一个聊天里。每个联系人拥有独立的 agent 与会话，以 JSONL 形式持久化在 `./.sessions` 下。
-3. Ctrl-C 干净退出：通道停止轮询、进行中的轮次取消、会话冲刷完毕后进程才结束。
+3. Ctrl-C 干净退出：通道停止轮询、进行中的轮次取消、会话冲刷完毕、实例锁释放之后，进程才结束。
 
-启动到二维码提示不需要任何 key，但回复需要真实的 `DEEPSEEK_API_KEY`。已连接的 bot 会话只存在于进程内，且服务端约一天后过期；重启并重扫即可重连（[通道限制](../../packages/wechat/clawbot/README.md#known-limitations-and-deferred-work)）。
+启动到二维码提示不需要任何 key，但回复需要真实的 `DEEPSEEK_API_KEY`。已连接的会话保存在 harness home 下，因此停掉演示再启动会恢复同一个微信账号、完全不出二维码；只有偶发的服务端过期（wire `ret === -14`）才会让扫码重新出现在 stderr 上。存下来的会话由一个进程独占：针对同一个 harness home 的第二次 `pnpm run demo:wechat` 会拒绝启动，并点明锁文件与正在运行的 pid（[通道限制](../../packages/wechat/clawbot/README.md#known-limitations-and-deferred-work)）。
 
 ### 使用微信自有的模型网关
 
