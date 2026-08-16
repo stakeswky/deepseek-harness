@@ -1,0 +1,1 @@
+wechat-clawbot: resumed the stored WeChat session; no scan needed
