@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .agents/notes/implemented/feature/2026-08-15-wechat-clawbot-channel.md
-2026-08-15-wechat-clawbot-channel.md: c3c67ec64f5d56c4f784cc560e04978877277632
-2026-08-15-wechat-clawbot-channel.zh.md: 7a5f3d48f793ce8b9f8475288df711e30ab9cf88
+2026-08-15-wechat-clawbot-channel.md: e88ddd8226f4d98514a5be97e03d64bc28b0ddc7
+2026-08-15-wechat-clawbot-channel.zh.md: cf50396542f02332001712cfe39254db965fd65d
