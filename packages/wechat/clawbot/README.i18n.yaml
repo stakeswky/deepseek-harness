@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write packages/wechat/clawbot/README.md
-README.md: d027f83ac0a215855160ec4be74ef9a8f524543f
-README.zh.md: 3ec2ccde6a666cb2b28ce5b999a6c4097fb2b2a2
+README.md: d8e34edefd4179411f6ddd0b45fe2517f1b0e2b5
+README.zh.md: 9cc60a085827932e1fc931a520bc83fd96f6e45a

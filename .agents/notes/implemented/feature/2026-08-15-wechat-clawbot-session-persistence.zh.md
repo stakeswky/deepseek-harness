@@ -40,6 +40,8 @@ wire 带 `msg_id` 时键就是它，否则是 `<peer>:<create_time_ms>:<djb2(tex
 
 `release()` 会重新读取该文件，只在它仍记录着本进程 pid 时删除。清掉过陈旧锁的运维人员可能已经让另一个实例接手，无条件删除会解开一个活着的持有者。
 
+拆卸不是唯一的释放路径。一个 `process.on('exit')` 监听器用同步 `node:fs` 调用重复同一套归属校验——exit 监听器无法 await 任何东西——它覆盖了拆卸走不到的每一次退出，包括轮询循环返回之后进程自行结束的那种。`release()` 在自己删除之前先摘掉这个监听器，于是在同一个 context 上重新挂载不会每挂一次就多堆一个监听器。
+
 存储自身不再取写锁。实例锁已经排除了第二个写者，且重命名提交是原子的，`withFileLock` 只会多留一个没有任何重启能回收的孤儿 `.lock`。
 
 ## 损坏的文档代价是一次重扫，而不是拒绝启动
@@ -50,7 +52,7 @@ wire 带 `msg_id` 时键就是它，否则是 `<peer>:<create_time_ms>:<djb2(tex
 
 ## 测试
 
-[`packages/test-support/ilink-mock`](../../../../packages/test-support/ilink-mock/README.md) 会把注入消息上的 `msg_id` / `create_time_ms` 原样透传，并接受一个 `expireUpdatesAfter` 脚本字段，让第 N 次及其之后的轮询一律答 `{ ret: -14 }`。loader 组合测试预置一份状态文档，断言整个 boot 期间 `get_bot_qrcode` 请求为零。keyless 快照通道有四个场景；二维码块在每一份 stderr 预期输出里都被规范化掉，因此各份记录只在通道自己的输出行上有区别。`scan-and-reply` 带扫码提示行，`resume-without-scan` 换成恢复行，`redelivered-once` 在第二轮轮询里重复同一个 `msg_id`，钉住只有一条出站回复与一条 `user/message`，`expired-clears-state` 在预置文档之上让第二次轮询答 `ret === -14`，钉住运行结束后该文档已不存在。包内单测钉住文件往返、`0600` 与 `0700` 权限位、各条解析拒绝、锁争用与按归属校验的释放，以及去重键与淘汰规则。
+[`packages/test-support/ilink-mock`](../../../../packages/test-support/ilink-mock/README.md) 会把注入消息上的 `msg_id` / `create_time_ms` 原样透传，并接受一个 `expireUpdatesAfter` 脚本字段，让第 N 次及其之后的轮询一律答 `{ ret: -14 }`。loader 组合测试预置一份状态文档，断言整个 boot 期间 `get_bot_qrcode` 请求为零。keyless 快照通道有四个场景；二维码块在每一份 stderr 预期输出里都被规范化掉，因此各份记录只在通道自己的输出行上有区别。`scan-and-reply` 带扫码提示行，`resume-without-scan` 换成恢复行，`redelivered-once` 在第二轮轮询里重复同一个 `msg_id`，钉住只有一条出站回复与一条 `user/message`，`expired-clears-state` 在预置文档之上让第二次轮询答 `ret === -14`，钉住运行结束后该文档已不存在。包内单测钉住文件往返、`0600` 与 `0700` 权限位、各条解析拒绝、锁争用与按归属校验的释放，以及去重键与淘汰规则。exit 兜底由两条用例钉住：一个子进程取锁后直接返回，因此必须删掉文件的是 Node 自己的退出而不是测试直接调用的监听器；以及一个超过十轮的挂载循环，那正是一个活过自己那把锁的监听器开始告警的位置。
 
 ## 考虑过的替代方案
 
@@ -70,14 +72,16 @@ wire 带 `msg_id` 时键就是它，否则是 `<peer>:<create_time_ms>:<djb2(tex
 
 ## 结果
 
-运维扫一次码，之后重启、重新部署或崩溃都不必再碰手机；[`examples/wechat-agent`](../../../../examples/wechat-agent/README.md) 里的演示恢复时完全不出二维码。代价是[通道 README](../../../../packages/wechat/clawbot/README.md#known-limitations-and-deferred-work)里的那份清单：一份明文 bot token 躺在 `0600` 文件里，因此能读到 harness home 就等于能以该微信账号行事，直到会话结束；对话仍然不续接；`SIGKILL`、崩溃或第二次 Ctrl-C 会留下 `<statePath>.instance-lock` 等运维删除；既无 `msg_id` 又无 `create_time_ms` 的入站消息在重投时仍会被回复两次。`-14` 只停掉轮询循环，别的什么都不变——进程仍然存活并继续持有锁，因此受监管的部署看到的是一个健康进程，而微信消息无人应答，直到有人重启并重扫。
+运维扫一次码，之后重启、重新部署或崩溃都不必再碰手机；[`examples/wechat-agent`](../../../../examples/wechat-agent/README.md) 里的演示恢复时完全不出二维码。代价是[通道 README](../../../../packages/wechat/clawbot/README.md#known-limitations-and-deferred-work)里的那份清单：一份明文 bot token 躺在 `0600` 文件里，因此能读到 harness home 就等于能以该微信账号行事，直到会话结束；对话仍然不续接；完全不给出 exit 事件的终止——`SIGKILL`、abort、断电——会留下 `<statePath>.instance-lock` 等运维删除；既无 `msg_id` 又无 `create_time_ms` 的入站消息在重投时仍会被回复两次。`-14` 只停掉轮询循环，别的什么都不变：有活跃对话撑住 event loop 时进程继续运行，没有任何东西撑住时它以 0 退出，因此受监管的部署看到的要么是一个健康进程而微信消息无人应答，要么是一次干净的停止；两种情况都得由人重启并重扫。
+
+跑真实二进制找出了读代码没找出的问题。第一次轮询就答 `-14`、全程不创建任何对话、也从不发任何信号时，进程在约一秒后自行结束——并留下了那个锁文件，里面记的 pid 已经不存在，于是它自己的过期提示要求的那次重启，被它刚刚丢下的锁拒绝了。静态复核走到过这条路径并放行了它，理由是进程还活着、因而持锁是正确行为。这个前提只在有活跃会话撑住 event loop 时成立，而那恰恰是包内单测与 keyless 快照唯一走到的形态，因此无论怎么读它们都不会推翻这个前提。
 
 有两个事实尚未对腾讯真实服务器验证，是长期有效的验证点：`ret === -14` 实际多久触发一次，以及真实入站消息到底带不带 `msg_id` 或 `create_time_ms`。前者决定主动重登是否值得做，后者决定回退键是常见路径还是罕见路径。
 
 ## 暂缓事项
 
-维持现状的行为。`-14` 本可以经 fail-loud 挂载路径让 entry 失活或让进程非零退出，把重启交给监管方；目前它只停掉轮询循环，代价记在 [README](../../../../packages/wechat/clawbot/README.md#known-limitations-and-deferred-work) 里。非数组的 `item_list` 会在取文本时抛错，被轮询自身的 catch 吞掉，该批次剩下的消息随着已经前进的 cursor 一起丢失。类型不符的 `cursor` 会静默降级为 `''`，而另外两个字段在同样情况下会给出理由；后果是长轮询从服务端缓冲区的开头重来。`expire()` 在第一条仍处于窗口内的条目上停下，这只在 `Map` 插入序与墙钟序一致时成立；时钟跳变之后，它后面的条目要等容量上限才被清掉。空的 `statePath` 或 `dshHome` 会解析成工作目录，而不是在 schema 处失败。
+维持现状的行为。`-14` 本可以主动结束这次运行，而不是把进程留给自然排空——让 entry 失活，或者像 [`dsh-bundle-headless`](../../../../packages/bundle/headless/README.md) 结束一个已完成任务那样请求 `ctx.appExit`——那会把一次非零重启交到监管方手里。这次改用 exit 兜底，是因为它消除了运维真正会撞上的那个故障（一次被死进程拒绝的重启），而不必把结束整棵树的权力交给一个通道插件；目前 `-14` 仍然只停掉轮询循环，代价记在 [README](../../../../packages/wechat/clawbot/README.md#known-limitations-and-deferred-work) 里。非数组的 `item_list` 会在取文本时抛错，被轮询自身的 catch 吞掉，该批次剩下的消息随着已经前进的 cursor 一起丢失。类型不符的 `cursor` 会静默降级为 `''`，而另外两个字段在同样情况下会给出理由；后果是长轮询从服务端缓冲区的开头重来。`expire()` 在第一条仍处于窗口内的条目上停下，这只在 `Map` 插入序与墙钟序一致时成立；时钟跳变之后，它后面的条目要等容量上限才被清掉。空的 `statePath` 或 `dshHome` 会解析成工作目录，而不是在 schema 处失败。
 
 诊断。轮询失败的警告不点名状态文档，因此运维看到一个卡在存下的 cursor 上的通道时，不会被告知该检查哪个文件。连续 N 次失败后自动清除该 cursor 仍被否决：没有在真实服务器上观测到陈旧 cursor 被拒绝，而清掉它会把一个很宽的窗口重投进一张空的去重表。
 
-不带行为改变的部分：`authenticated`/`session` 双 getter 以及它逼出的那条不可达 `persist()` 返回、写在两处的 cursor 默认值、与带 tag 的 `StateLoad` 并列却无 tag 的 `StateParse` 联合、`expireUpdatesAfter` 与其文档语义不符的命名、`dispose()` 的 JSDoc 声称了一份由调用方负责的收尾、README 里把宿主 bin 的第二次 Ctrl-C 策略写成通道事实的那一句，以及一个能把原子写与轮询频率解耦的最小轮询间隔。
+不带行为改变的部分：`authenticated`/`session` 双 getter 以及它逼出的那条不可达 `persist()` 返回、写在两处的 cursor 默认值、与带 tag 的 `StateLoad` 并列却无 tag 的 `StateParse` 联合、`expireUpdatesAfter` 与其文档语义不符的命名、`dispose()` 的 JSDoc 声称了一份由调用方负责的收尾，以及一个能把原子写与轮询频率解耦的最小轮询间隔。
