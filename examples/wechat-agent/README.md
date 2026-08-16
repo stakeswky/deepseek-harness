@@ -14,9 +14,9 @@ pnpm run demo:wechat
 
 1. The bin prints a QR code on stderr (stdout stays empty). Open WeChat on the phone that owns the personal account you want to turn into the bot, use Scan, and confirm the login.
 2. After the `wechat-clawbot: WeChat linked` line, have another WeChat account send that account a text message; the agent's reply arrives in the same chat. Each contact gets an independent agent and session, persisted as JSONL under `./.sessions`.
-3. Ctrl-C exits cleanly: the channel stops polling, live turns cancel, and sessions flush before the process ends.
+3. Ctrl-C exits cleanly: the channel stops polling, live turns cancel, sessions flush, and the instance lock is released before the process ends.
 
-The boot reaches the QR prompt without any key, but replies need a real `DEEPSEEK_API_KEY`. The linked bot session is process-local and expires server-side after roughly a day; restart and rescan to reconnect ([channel limitations](../../packages/wechat/clawbot/README.md#known-limitations-and-deferred-work)).
+The boot reaches the QR prompt without any key, but replies need a real `DEEPSEEK_API_KEY`. The linked session is stored under the harness home, so stopping the demo and starting it again resumes the same WeChat account with no QR code at all; only an occasional server-side expiry (wire `ret === -14`) puts the scan back on stderr. One process owns that stored session: a second `pnpm run demo:wechat` over the same harness home refuses to start and names the lock file and the running pid ([channel limitations](../../packages/wechat/clawbot/README.md#known-limitations-and-deferred-work)).
 
 ### On WeChat's own model gateway
 

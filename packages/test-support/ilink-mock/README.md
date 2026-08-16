@@ -6,6 +6,8 @@ Scriptable mock of Tencent's iLink ClawBot bot HTTP API for WeChat channel tests
 
 The handle exposes the recorded request paths and `sendmessage` records, a `firstSendmessage` promise, a parked-poll count for deterministic test sequencing, and an idempotent `close()` that force-terminates parked connections.
 
+`injectMessage` serves each message verbatim, so scripting `msg_id` and `create_time_ms` redelivers one message under the identity the channel deduplicates on. `expireUpdatesAfter: N` answers the Nth `getupdates` and every later one with `{ ret: -14 }`, the session-expired code, ahead of anything queued and without parking.
+
 This is support-tier test infrastructure, not product API.
 
 ## Model Experience
@@ -19,5 +21,5 @@ None; traffic terminates at the loopback mock.
 ## Known Limitations and Deferred Work
 
 - **First-poll confirmation only** — `get_qrcode_status` either confirms immediately or (scan-only) holds pending forever; a scripted pending-then-confirm sequence is not modeled.
-- **No failure injection** — every endpoint answers HTTP 200 with `ret: 0`; the channel's error-taxonomy paths (`ret !== 0`, 5xx, malformed bodies, timeouts) are exercised by fetch-stub unit tests in `packages/wechat/clawbot/tests`, not through this server.
+- **Session expiry is the only scripted failure** — apart from the polls `expireUpdatesAfter` fails, every endpoint answers HTTP 200 with `ret: 0`; the channel's remaining error-taxonomy paths (other `ret !== 0` codes, 5xx, malformed bodies, timeouts) are exercised by fetch-stub unit tests in `packages/wechat/clawbot/tests`, not through this server.
 - **One shared conversation stream** — a single message queue and global cursor; per-contact routing or multi-bot behavior is not modeled.

@@ -3019,10 +3019,18 @@ export interface Config {
   retryInitialMs: number
   /** Retry delay cap. */
   retryMaxMs: number
+  /** Durable state document; defaults to `wechat-clawbot/v1/session.json` under the harness home. */
+  statePath?: string
+  /** Harness home used when `statePath` is omitted; defaults to `$DSH_HOME` or `~/.dsh`. */
+  dshHome?: string
+  /** How long a delivered inbound message stays remembered for duplicate suppression. */
+  dedupeTtlMs: number
+  /** Hard cap on remembered inbound messages. */
+  dedupeMaxEntries: number
 }
 ```
 
-来源：[`packages/wechat/clawbot/src/index.ts:29`](../packages/wechat/clawbot/src/index.ts)
+来源：[`packages/wechat/clawbot/src/index.ts:31`](../packages/wechat/clawbot/src/index.ts)
 
 <a id="deepseek-aidsh-wechat-demo"></a>
 

@@ -12,11 +12,13 @@
 2. 每隔 `statusPollIntervalMs` 轮询一次 `GET /ilink/bot/get_qrcode_status`，直到用户在微信里确认。确认后的扫码返回 `bot_token`（此后作为 `authorization: Bearer …` 发送），并可能通过 `baseurl` 迁移 API 基址。
 3. `scanTimeoutMs` 内未确认则登录以 `ILINK_TIMEOUT` 失败；等待期间 Ctrl-C 属正常关停路径，不算失败。
 
-bot token 只存在于进程内、从不持久化：每次进程启动都要重新扫码；之后任何时刻遇到 wire `ret === -14`（`ILINK_SESSION_EXPIRED`）都会结束轮询循环，并在 stderr 提示重启并重扫。
+确认过的扫码会活过进程。bot token、采纳后的基址与最新轮询 cursor 以 `0600` 权限原子写入 `statePath`，因此下次启动会恢复该会话、从存下的 cursor 继续轮询，无需第二次扫码。读不出、格式不合或所有者以外也可读的文档会被忽略，只打一行 stderr 警告，代价是一次重扫；存档里的基址与配置的 `baseURL` 不一致时以存档为准并在 stderr 报告，因为它才是当前会话被签发时所针对的基址。之后任何时刻遇到 wire `ret === -14`（`ILINK_SESSION_EXPIRED`）都会删除该文档，并结束轮询循环、在 stderr 提示重启并重扫。
+
+同一时刻只有一个进程拥有该文档。挂载时在恢复或扫码之前取得 `<statePath>.instance-lock`，并在拆卸时最后释放；因此针对同一份状态的第二个实例会挂载失败——错误里点明锁文件路径与记录的 pid——而不是与第一个争抢 iLink 唯一的在线连接。
 
 ## 消息流
 
-`POST /ilink/bot/getupdates` 用服务器下发的 cursor 长轮询；服务器约 35 秒挂起后返回空批次属正常返回。通道跳过 bot 自身回显（`message_type === 2`），并静默丢弃缺少 wire 合法用户 id（`from_user_id`，回退 `ilink_user_id`）、缺少 `context_token`、或没有任何非空 `type === 1` 文本项的消息。每条被接受的消息进入其发送者的 FIFO 回复链：首条消息创建该联系人的 agent（会话 id `session-wechat-<uuid>`），后续消息复用，不同联系人并发进行。回复取该轮次最后一条非空 assistant 文本，经 `POST /ilink/bot/sendmessage` 发送并按协议要求回带入站 `context_token`；无 assistant 文本的轮次不发送任何内容，发送失败只丢弃该条回复（stderr 警告），不丢弃对话。轮询失败按 `retryInitialMs` 到 `retryMaxMs` 指数退避，成功后复位。卸载插件时取消进行中的轮次、排空回复链、再 dispose（资源释放）各 agent。
+`POST /ilink/bot/getupdates` 用服务器下发的 cursor 长轮询；服务器约 35 秒挂起后返回空批次属正常返回。通道跳过 bot 自身回显（`message_type === 2`）与去重窗口已记录过的重投消息，并静默丢弃缺少 wire 合法用户 id（`from_user_id`，回退 `ilink_user_id`）、缺少 `context_token`、或没有任何非空 `type === 1` 文本项的消息。每条被接受的消息进入其发送者的 FIFO 回复链：首条消息创建该联系人的 agent（会话 id `session-wechat-<uuid>`），后续消息复用，不同联系人并发进行。回复取该轮次最后一条非空 assistant 文本，经 `POST /ilink/bot/sendmessage` 发送并按协议要求回带入站 `context_token`；无 assistant 文本的轮次不发送任何内容，发送失败只丢弃该条回复（stderr 警告），不丢弃对话。轮询失败按 `retryInitialMs` 到 `retryMaxMs` 指数退避，成功后复位。卸载插件时取消进行中的轮次、排空回复链、再 dispose（资源释放）各 agent。
 
 ## 配置
 
@@ -29,6 +31,10 @@ bot token 只存在于进程内、从不持久化：每次进程启动都要重�
 | `requestTimeoutMs` | `15000` | 其余所有请求的上限。 |
 | `retryInitialMs` | `2000` | 轮询失败后的首个重试间隔；每连续失败一次翻倍。 |
 | `retryMaxMs` | `300000` | 重试间隔封顶。 |
+| `statePath` | `<dshHome>/wechat-clawbot/v1/session.json` | 持有 bot token、采纳后基址与轮询 cursor 的持久状态文档。 |
+| `dshHome` | `$DSH_HOME`，否则 `~/.dsh` | 省略 `statePath` 时解析出的 harness home。 |
+| `dedupeTtlMs` | `300000` | 已投递的入站消息为去重保留多久。 |
+| `dedupeMaxEntries` | `1000` | 记住的入站消息条数硬上限；最旧的先淘汰。 |
 
 ```yaml
 - id: wechat-clawbot
@@ -69,7 +75,7 @@ bot token 只存在于进程内、从不持久化：每次进程启动都要重�
 
 #### Token 影响
 
-取决于数据：每条被接受的微信文本对应一条用户消息，在该联系人的会话历史中保留至通道生命周期结束；通道自身不施加上限也不做压缩（compaction）。
+取决于数据：每条被接受的微信文本对应一条用户消息，在该联系人的会话历史中保留至通道生命周期结束；通道自身不施加上限也不做压缩（compaction）。被去重窗口识别出的重投在进入会话之前就被丢弃，因此服务端发两次的同一条消息仍只花费一条用户消息。
 
 #### KV Cache 影响
 
@@ -79,10 +85,13 @@ bot token 只存在于进程内、从不持久化：每次进程启动都要重�
 
 - **仅支持文本** —— 非文本 `item_list` 项（图片、语音、视频、文件）被忽略；没有文本项的消息被丢弃且不回复。
 - **无输入中提示** —— 联系人在发出消息与收到回复之间看不到任何状态。
-- **bot token 与轮询 cursor 只存在于进程内** —— 不持久化任何状态，因此每次重启都要重新扫码，进程停机期间到达的消息不会补投。
-- **不在约 24 小时会话到期前主动重连** —— 通道只对 wire `ret === -14` 作出反应：结束轮询循环并提示重扫；重新连接意味着重启进程。
+- **存下来的会话是磁盘上的明文 bot token** —— `statePath` 以 `0600` 权限把 token、采纳后的基址与轮询 cursor 保存在 harness home 下，重启即恢复并从该 cursor 继续；该文档不加密，因此能读到它就等于能以该微信账号行事，直到会话结束。
+- **重启恢复的是连接，不是对话** —— 每个联系人都会拿到新的 agent 与 `session-wechat-<uuid>`；上一次的会话 JSONL 留在磁盘上，永不重新进入。
+- **只有不给出 exit 事件的终止才会留下实例锁** —— `<statePath>.instance-lock` 由正常拆卸删除，另有一层 `process.on('exit')` 兜底：只要文件里记的仍是本进程 pid 就把它删掉，因此拆卸没走到的退出同样会释放它。`SIGKILL`、abort 与断电不给出 exit 事件，会让文件留在原地，使下次启动在手动删除之前拒绝挂载。文件年龄无法证明持有者已停止，因此该锁从不自动接管；受监管的部署会一直重启进同一个拒绝，直到运维删除该文件。
+- **状态目录无法创建或写入时拒绝挂载** —— 实例锁在恢复或扫码之前取得，因此只读挂载、磁盘写满或属主不对会带着锁路径与 errno 让整棵插件树启动失败，而不是照常启动。只有文档本身降级为一次重扫；独占没有等价的重建手段，而同一账号上的第二个通道会与第一个争抢 iLink 唯一的在线连接。
+- **不在偶发的 `-14` 会话到期前主动重连** —— 通道只对 wire `ret === -14` 作出反应：删除存下的会话、结束轮询循环并提示重扫。停下来的只有轮询循环，而进程接下来如何不由通道决定：有活跃对话撑住 event loop 时它继续运行，因此监管方看到的是一个健康进程，而微信消息在无人应答中堆积；没有任何东西撑住时它以 0 退出，监管方看到的则是一次干净的停止。无论哪种，重启与重扫都必须由人来做。
 - **只能在入站上下文窗口内回复** —— 每次发送都回带入站 `context_token`；agent 无法主动发起微信消息。
-- **at-least-once 投递可能导致重复回复** —— `getupdates` 在服务端已投递该批次之后于客户端失败（例如自身超时）时，会用旧 cursor 重试，被重投的消息会再跑一轮 agent turn 并再发一条回复。
+- **at-least-once 投递被吸收，但未被消除** —— `getupdates` 在服务端已投递该批次之后于客户端失败（例如自身超时）时，会用旧 cursor 重试；进程内去重窗口会丢掉这次重投，跨重启则由存下的 cursor 覆盖，但既无 `msg_id` 又无 `create_time_ms` 的消息无法成键，会再跑一轮 agent turn——因为重复回复可以补救，而丢掉一条真实的重复发送不能。
 - **出站回复长度无上限** —— turn 的最终 assistant 文本原样发送；超限回复依赖服务端以 `ILINK_API` 响亮失败，该条回复随后被丢弃并带 stderr 警告。
 - **每个微信联系人一个 agent、无数量上限** —— 每个新发送者都会创建一个存活至进程退出的 agent 与会话；联系人（及 agent）的累积数量没有任何限制。
 - **wire 协议来自公开逆向拆解，而非与真实服务器的约定** —— 字段有出入时以 `ILINK_PROTOCOL` 显式失败而非静默降级；对腾讯真实服务器的首次登录是长期有效的验证点，尤其是 `qrcode_img_content` 是否如假设那样是可编码为二维码的文本（[依据](../../../.agents/notes/implemented/feature/2026-08-15-wechat-clawbot-channel.md)）。

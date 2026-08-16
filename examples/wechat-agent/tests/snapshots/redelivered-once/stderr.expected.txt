@@ -1,0 +1,2 @@
+wechat-clawbot: scan the QR code above in WeChat to connect this agent (https://weixin.qq.com/x/dsh-wechat-snapshot)
+wechat-clawbot: WeChat linked; forwarding messages to the agent

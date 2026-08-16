@@ -73,6 +73,15 @@ export class IlinkClient {
   }
 
   /**
+   * The adopted session, or `undefined` before a scan installed one. Reports
+   * the base URL actually in effect, which differs from the wire `baseurl`
+   * when {@link adopt} rejected a malformed relocation.
+   */
+  get session(): { botToken: string; baseURL: string } | undefined {
+    return this.token.length > 0 ? { botToken: this.token, baseURL: this.base } : undefined
+  }
+
+  /**
    * Install the token (and optional relocated base URL) a confirmed scan returned.
    * @param botToken - the wire `bot_token`.
    * @param baseurl - optional wire `baseurl` replacing the configured base; a

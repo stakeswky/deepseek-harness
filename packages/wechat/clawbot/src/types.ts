@@ -19,6 +19,14 @@ export interface IlinkIncomingMessage {
   ilink_user_id?: string
   from_user_id?: string
   to_user_id?: string
+  /**
+   * Server-assigned message id when present. Community field lists report it,
+   * but this project has not observed an inbound message from the real server,
+   * so duplicate suppression degrades safely when it is absent.
+   */
+  msg_id?: string
+  /** Millisecond send timestamp when present; part of the fallback dedupe key. */
+  create_time_ms?: number
 }
 
 /** Parsed `get_bot_qrcode` response: the poll key and the content to render as a QR image. */

@@ -3,7 +3,9 @@
  * (`get_bot_qrcode` / `get_qrcode_status` / `getupdates` / `sendmessage`) for
  * WeChat channel tests: the QR scan confirms on the first status poll (or
  * holds pending in scan-only mode), `injectMessage` feeds the long poll —
- * waking a parked one immediately — and every `sendmessage` is recorded.
+ * waking a parked one immediately and serving each message verbatim — a
+ * scripted poll ordinal fails the long poll with the session-expired code,
+ * and every `sendmessage` is recorded.
  *
  * @module @deepseek-ai/dsh-ilink-mock
  */
@@ -25,6 +27,10 @@ export interface IlinkMockMessage {
   from_user_id?: string
   to_user_id?: string
   ilink_user_id?: string
+  /** Server-assigned message id, served verbatim so a scenario can redeliver one message twice. */
+  msg_id?: string
+  /** Millisecond send timestamp, served verbatim beside {@link IlinkMockMessage.msg_id}. */
+  create_time_ms?: number
   item_list?: IlinkMockItem[]
 }
 
@@ -55,6 +61,14 @@ export interface IlinkMockScript {
   scanOnly?: boolean
   /** Bot token a confirmed scan returns. */
   botToken?: string
+  /**
+   * Poll ordinal, counted from 1, at which `getupdates` starts answering
+   * `{ ret: -14 }` (session expired). The Nth poll and every later one fail,
+   * so `1` expires the very first poll and `2` lets exactly one poll through
+   * first. Expiry precedes the queue: a message injected before the Nth poll
+   * is never served. When omitted, no poll expires.
+   */
+  expireUpdatesAfter?: number
 }
 
 /** Running mock server: recorded traffic plus the message-injection control. */
@@ -78,6 +92,12 @@ export interface IlinkMockServer {
 const DEFAULT_QRCODE_CONTENT = 'https://weixin.qq.com/x/ilink-mock'
 const DEFAULT_BOT_TOKEN = 'ilink-mock-bot-token'
 
+/** Poll ordinal an unscripted mock never reaches, so `getupdates` keeps serving. */
+const NEVER_EXPIRE = Number.POSITIVE_INFINITY
+
+/** Wire `ret` for a lapsed bot session; the channel treats it as rescan-required. */
+const RET_SESSION_EXPIRED = -14
+
 /**
  * Start the scripted iLink mock on a dynamic loopback port.
  * @param script - QR content, scan-only mode, and bot token overrides.
@@ -87,11 +107,13 @@ export async function startIlinkMock(script: IlinkMockScript = {}): Promise<Ilin
   const qrcodeContent = script.qrcodeContent ?? DEFAULT_QRCODE_CONTENT
   const botToken = script.botToken ?? DEFAULT_BOT_TOKEN
   const scanOnly = script.scanOnly ?? false
+  const expireUpdatesAfter = script.expireUpdatesAfter ?? NEVER_EXPIRE
   const paths: string[] = []
   const sent: IlinkMockSendRecord[] = []
   const queue: IlinkMockMessage[] = []
   const parked: ServerResponse[] = []
   let cursor = 0
+  let updatesPolls = 0
   const firstSend: PromiseWithResolvers<void> = Promise.withResolvers()
 
   const respond = (response: ServerResponse, body: unknown): void => {
@@ -127,6 +149,13 @@ export async function startIlinkMock(script: IlinkMockScript = {}): Promise<Ilin
         return
       }
       if (path.startsWith('/ilink/bot/getupdates')) {
+        updatesPolls += 1
+        // An expired session answers before the queue is consulted and never
+        // parks: the real server rejects the poll instead of holding it open.
+        if (updatesPolls >= expireUpdatesAfter) {
+          respond(response, { ret: RET_SESSION_EXPIRED })
+          return
+        }
         if (queue.length > 0) {
           serveUpdates(response)
           return

@@ -1,0 +1,19 @@
+{
+  "authorization": "Bearer snapshot-bot-token",
+  "msg": {
+    "from_user_id": "",
+    "to_user_id": "wx-user-snapshot",
+    "client_id": "{{clientId}}",
+    "message_type": 2,
+    "message_state": 2,
+    "context_token": "ctx-snapshot-1",
+    "item_list": [
+      {
+        "type": 1,
+        "text_item": {
+          "text": "pong"
+        }
+      }
+    ]
+  }
+}

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { startIlinkMock } from '../src/index.ts'
-import type { IlinkMockServer } from '../src/index.ts'
+import type { IlinkMockMessage, IlinkMockServer } from '../src/index.ts'
 
 let mock: IlinkMockServer | undefined
 
@@ -82,6 +82,44 @@ describe('iLink mock server', () => {
     const second = await (await pollUpdates(mock)).json() as { get_updates_buf: string; msgs: unknown[] }
     expect(second.get_updates_buf).toBe('cursor-2')
     expect(second.msgs).toEqual([{ context_token: 'third' }])
+  })
+
+  it('serves an injected message id and timestamp verbatim on every delivery', async () => {
+    mock = await startIlinkMock()
+    const redelivered: IlinkMockMessage = {
+      message_type: 1,
+      context_token: 'ctx-1',
+      from_user_id: 'wx-user',
+      msg_id: 'msg-1',
+      create_time_ms: 1_700_000_000_123,
+      item_list: [{ type: 1, text_item: { text: 'hello' } }],
+    }
+    mock.injectMessage(redelivered)
+    const first = await (await pollUpdates(mock)).json() as { msgs: unknown[] }
+    expect(first.msgs).toEqual([redelivered])
+    mock.injectMessage(redelivered)
+    const second = await (await pollUpdates(mock)).json() as { msgs: unknown[] }
+    expect(second.msgs).toEqual([redelivered])
+  })
+
+  it('serves ret -14 from the scripted poll onward', async () => {
+    mock = await startIlinkMock({ expireUpdatesAfter: 2 })
+    mock.injectMessage({ context_token: 'before-expiry' })
+    expect(await (await pollUpdates(mock)).json()).toEqual({
+      ret: 0,
+      get_updates_buf: 'cursor-1',
+      msgs: [{ context_token: 'before-expiry' }],
+    })
+    expect(await (await pollUpdates(mock)).json()).toEqual({ ret: -14 })
+    expect(await (await pollUpdates(mock)).json()).toEqual({ ret: -14 })
+    expect(mock.pendingPolls()).toBe(0)
+  })
+
+  it('expires the first poll ahead of a queued message when scripted with 1', async () => {
+    mock = await startIlinkMock({ expireUpdatesAfter: 1 })
+    mock.injectMessage({ context_token: 'never-served' })
+    expect(await (await pollUpdates(mock)).json()).toEqual({ ret: -14 })
+    expect(mock.pendingPolls()).toBe(0)
   })
 
   it('records sendmessage requests and resolves firstSendmessage', async () => {

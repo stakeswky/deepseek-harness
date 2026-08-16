@@ -14,7 +14,7 @@ dsh 的每个入口（CLI、ACP、SDK、Web GUI）都假定操作者坐在终端
 
 ## 实现所依赖的 iLink 协议要点
 
-跨三个公开客户端交叉印证，未与腾讯真实服务器验证（字段有出入时以 `ILINK_PROTOCOL` 显式失败）：四个端点（`get_bot_qrcode?bot_type=3`、`get_qrcode_status`、`getupdates`、`sendmessage`）；每次调用携带 `AuthorizationType: ilink_bot_token` 与每请求重新生成的随机 base64 `X-WECHAT-UIN`，POST 携带 `base_info.channel_version: '1.0.2'`；确认扫码返回 `bot_token`（此后为 `authorization: Bearer …`），并可能经 `baseurl` 迁移基址；`getupdates` 挂起约 35 秒并推进 `get_updates_buf` cursor，`message_type === 2` 标记 bot 自身回显；每次回复必须回带入站 `context_token` 才能留在对话窗口内；wire `ret === -14` 表示约 24 小时的 bot 会话到期，通道将其映射为 `ILINK_SESSION_EXPIRED`，以终端重扫提示应答而非自动重登。
+跨三个公开客户端交叉印证，未与腾讯真实服务器验证（字段有出入时以 `ILINK_PROTOCOL` 显式失败）：四个端点（`get_bot_qrcode?bot_type=3`、`get_qrcode_status`、`getupdates`、`sendmessage`）；每次调用携带 `AuthorizationType: ilink_bot_token` 与每请求重新生成的随机 base64 `X-WECHAT-UIN`，POST 携带 `base_info.channel_version: '1.0.2'`；确认扫码返回 `bot_token`（此后为 `authorization: Bearer …`），并可能经 `baseurl` 迁移基址；`getupdates` 挂起约 35 秒并推进 `get_updates_buf` cursor，`message_type === 2` 标记 bot 自身回显；每次回复必须回带入站 `context_token` 才能留在对话窗口内；wire `ret === -14` 表示偶发的 bot 会话到期，通道将其映射为 `ILINK_SESSION_EXPIRED`，以终端重扫提示应答而非自动重登。
 
 `qrcode_img_content` 被当作可编码为二维码的文本（由 `uqr` 在终端渲染的 URL）处理，尽管仅凭字段名它也可能是图片字节：x1ah 的协议笔记称其为供终端显示的可识别二维码 URL，SiverKing 也在终端渲染它。对真实服务器的首次登录是长期有效的验证点；假设错误会在终端渲染处可见地失败，且提示行始终携带原始内容兜底。
 
@@ -32,10 +32,10 @@ dsh 的每个入口（CLI、ACP、SDK、Web GUI）都假定操作者坐在终端
 
 **现在就给微信 id 做 brand。** 否决：brand 规则针对跨包边界的不透明 id；这些 id 从不离开本包，brand 只会装饰 wire 窄化代码。
 
-**跨重启持久化 bot token 与轮询 cursor。** 本里程碑否决：token 约一天即服务端过期且刷新语义未验证，持久化多半只是推迟同一次重扫；与主动重登一起暂缓。
+**跨重启持久化 bot token 与轮询 cursor。** 本里程碑基于当时认定的过期时间否决：当时读到的是 token 约一天即服务端过期、且刷新语义未验证，因此持久化看起来只是推迟同一次重扫；与主动重登一起暂缓。那个过期判断是错的——已被[会话持久化](2026-08-15-wechat-clawbot-session-persistence.md)取代。
 
 **为快照通道录制真实 API fixture。** 构建环境不可能（无 key、无腾讯测试服务器），也刻意不去模拟：keyless 通道保持确定性，缺口点名而不粉饰。
 
 ## 结果
 
-一个微信个人号可以充当 dsh agent 的门面：扫码、聊天、每个联系人一个 agent、回复落在同一对话窗口。代价清单在 README 的限制表——仅文本、不能主动发送、重启即重扫、到期后进程失去作用——外加逆向字段与真实服务器出入的长期风险，它以响亮的 `ILINK_PROTOCOL`/`ILINK_API` 失败而非静默错行为浮现。组合层演示（[`wechat-demo`](../../../../packages/examples/wechat-demo/README.md)）钉住纯对话立场（`workspaceContext: false`、`toolBash: false`、无会话查询引擎），因此把通道养成会用工具的 bot 是组合变更，不是通道变更。
+一个微信个人号可以充当 dsh agent 的门面：扫码、聊天、每个联系人一个 agent、回复落在同一对话窗口。代价清单在 README 的限制表——仅文本、不能主动发送、重启不续接对话、偶发到期会结束轮询直到重扫——外加逆向字段与真实服务器出入的长期风险，它以响亮的 `ILINK_PROTOCOL`/`ILINK_API` 失败而非静默错行为浮现。组合层演示（[`wechat-demo`](../../../../packages/examples/wechat-demo/README.md)）钉住纯对话立场（`workspaceContext: false`、`toolBash: false`、无会话查询引擎），因此把通道养成会用工具的 bot 是组合变更，不是通道变更。

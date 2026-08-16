@@ -17,8 +17,10 @@ export const inject = ['invariants']
 /**
  * No runtime invariant: the channel contributes no session events of its own —
  * every model-visible input it forwards is the followup user/message the core
- * session log already records, and channel state (bot token, poll cursor) is
- * process-local and non-durable.
+ * session log already records — and its durable state document and in-process
+ * dedupe table are reachable only from the mounted runtime, not from any
+ * registered service or event stream; file round-trip, permission, and
+ * eviction contracts are pinned by package tests.
  */
 const install: InvariantInstaller = () => {}
 

@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write examples/wechat-agent/README.md
-README.md: 09716cce43cf29e04a801a291f88bdf48ae19ba3
-README.zh.md: 522482e96441728d90a5fa1a8b39a89bc0c9f2bd
+README.md: 4edecde6d2889c3289d3e2fe5d99b97be105913f
+README.zh.md: 076b466ba3a715858bb9ec2709dc0b977fccb247
