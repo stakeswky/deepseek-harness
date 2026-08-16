@@ -15,6 +15,7 @@ import type {} from '@deepseek-ai/dsh-agent-default-model'
 import { ConversationHub } from './hub.ts'
 import { ILINK_DEFAULT_BASE_URL, IlinkClient, IlinkError } from './ilink.ts'
 import { WechatChannelRuntime } from './runtime.ts'
+import type { ChannelStateSink } from './runtime.ts'
 
 /** Stable Cordis plugin name. */
 export const name = 'wechat-clawbot'
@@ -59,6 +60,22 @@ export const internals: { stderr: { write(chunk: string): unknown } } = {
 }
 
 /**
+ * TODO: mount the channel over the file-backed store, and turn the two dedupe
+ * constants below into config fields. Until the store, its config, and the
+ * single-instance lock are wired here, every durable write is discarded, each
+ * start rescans, and the dedupe window cannot be tuned from cordis.yml.
+ */
+function discardState(): Promise<void> {
+  return Promise.resolve()
+}
+
+/** How long a delivered inbound message stays remembered for duplicate suppression. */
+const DEDUPE_TTL_MS = 300_000
+
+/** Hard cap on remembered inbound messages. */
+const DEDUPE_MAX_ENTRIES = 1_000
+
+/**
  * Mount the channel: build the client/hub/runtime and tie them to plugin lifetime.
  * @param ctx - plugin context carrying the agent registry and default model.
  * @param config - validated channel config (schema defaults already applied).
@@ -70,6 +87,7 @@ export function apply(ctx: Context, config: Config): void {
     requestTimeoutMs: config.requestTimeoutMs,
   })
   const io = { stderr: internals.stderr }
+  const sink: ChannelStateSink = { save: discardState, clear: discardState }
   const runtime = new WechatChannelRuntime(
     client,
     new ConversationHub({ agents: ctx.agents, defaultModel: ctx.agentDefaultModel, io, client, cwd: process.cwd() }),
@@ -79,7 +97,9 @@ export function apply(ctx: Context, config: Config): void {
       statusPollIntervalMs: config.statusPollIntervalMs,
       retryInitialMs: config.retryInitialMs,
       retryMaxMs: config.retryMaxMs,
+      dedupe: { ttlMs: DEDUPE_TTL_MS, maxEntries: DEDUPE_MAX_ENTRIES },
     },
+    sink,
   )
   ctx.effect(() => {
     const running = (async () => {

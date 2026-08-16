@@ -10,7 +10,7 @@ import type { ConversationHub } from '../src/hub.ts'
 import type { IlinkClient, IlinkClientOptions } from '../src/ilink.ts'
 import * as plugin from '../src/index.ts'
 import type { LoginIo } from '../src/login.ts'
-import type { RuntimeOptions, WechatChannelRuntime } from '../src/runtime.ts'
+import type { ChannelStateSink, RuntimeOptions, WechatChannelRuntime } from '../src/runtime.ts'
 
 const captured = vi.hoisted((): {
   clientOptions: IlinkClientOptions[]
@@ -36,8 +36,15 @@ vi.mock('../src/runtime.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/runtime.ts')>()
   /** Delegating subclass recording the constructor arguments `apply` passes. */
   class RecordingWechatChannelRuntime extends actual.WechatChannelRuntime {
-    constructor(client: IlinkClient, hub: ConversationHub, io: LoginIo, options: RuntimeOptions) {
-      super(client, hub, io, options)
+    constructor(
+      client: IlinkClient,
+      hub: ConversationHub,
+      io: LoginIo,
+      options: RuntimeOptions,
+      sink: ChannelStateSink,
+      restoredCursor?: string,
+    ) {
+      super(client, hub, io, options, sink, restoredCursor)
       captured.runtimeArgs.push({ client, hub, io, options })
       captured.runtimes.push(this)
     }
@@ -219,6 +226,7 @@ describe('wechat-clawbot plugin mount', () => {
       statusPollIntervalMs: 2_000,
       retryInitialMs: 2_000,
       retryMaxMs: 300_000,
+      dedupe: { ttlMs: 300_000, maxEntries: 1_000 },
     })
     // The runtime polls through the same client instance the hub replies through.
     expect(captured.runtimeArgs[0]?.client).toBe(captured.clients[0])
@@ -245,6 +253,8 @@ describe('wechat-clawbot plugin mount', () => {
       statusPollIntervalMs: 22,
       retryInitialMs: 55,
       retryMaxMs: 66,
+      // The dedupe window has no cordis.yml field yet, so it stays at its constant.
+      dedupe: { ttlMs: 300_000, maxEntries: 1_000 },
     })
     expect(urls[0]).toBe('http://127.0.0.1:19/ilink/bot/get_bot_qrcode?bot_type=3')
   })
