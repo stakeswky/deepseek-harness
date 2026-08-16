@@ -14,8 +14,9 @@ import type {} from '@deepseek-ai/cordis-plugin-loader'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import { ConversationHub } from './hub.ts'
 import { ILINK_DEFAULT_BASE_URL, IlinkClient, IlinkError } from './ilink.ts'
+import { acquireInstanceLock } from './lock.ts'
 import { WechatChannelRuntime } from './runtime.ts'
-import type { ChannelStateSink } from './runtime.ts'
+import { SessionStateStore, resolveStateSpec } from './state.ts'
 
 /** Stable Cordis plugin name. */
 export const name = 'wechat-clawbot'
@@ -42,6 +43,14 @@ export interface Config {
   retryInitialMs: number
   /** Retry delay cap. */
   retryMaxMs: number
+  /** Durable state document; defaults to `wechat-clawbot/v1/session.json` under the harness home. */
+  statePath?: string
+  /** Harness home used when `statePath` is omitted; defaults to `$DSH_HOME` or `~/.dsh`. */
+  dshHome?: string
+  /** How long a delivered inbound message stays remembered for duplicate suppression. */
+  dedupeTtlMs: number
+  /** Hard cap on remembered inbound messages. */
+  dedupeMaxEntries: number
 }
 
 export const Config: z<Config> = z.object({
@@ -52,6 +61,10 @@ export const Config: z<Config> = z.object({
   requestTimeoutMs: z.number().step(1).min(1).default(15_000),
   retryInitialMs: z.number().step(1).min(1).default(2_000),
   retryMaxMs: z.number().step(1).min(1).default(300_000),
+  statePath: z.string(),
+  dshHome: z.string(),
+  dedupeTtlMs: z.number().step(1).min(1).default(300_000),
+  dedupeMaxEntries: z.number().step(1).min(1).default(1_000),
 })
 
 /** The process streams the channel writes to; tests substitute captures. */
@@ -60,48 +73,55 @@ export const internals: { stderr: { write(chunk: string): unknown } } = {
 }
 
 /**
- * TODO: mount the channel over the file-backed store, and turn the two dedupe
- * constants below into config fields. Until the store, its config, and the
- * single-instance lock are wired here, every durable write is discarded, each
- * start rescans, and the dedupe window cannot be tuned from cordis.yml.
- */
-function discardState(): Promise<void> {
-  return Promise.resolve()
-}
-
-/** How long a delivered inbound message stays remembered for duplicate suppression. */
-const DEDUPE_TTL_MS = 300_000
-
-/** Hard cap on remembered inbound messages. */
-const DEDUPE_MAX_ENTRIES = 1_000
-
-/**
- * Mount the channel: build the client/hub/runtime and tie them to plugin lifetime.
+ * Mount the channel over a locked, restorable state document.
  * @param ctx - plugin context carrying the agent registry and default model.
  * @param config - validated channel config (schema defaults already applied).
  */
-export function apply(ctx: Context, config: Config): void {
-  const client = new IlinkClient({
-    baseURL: config.baseURL,
-    pollTimeoutMs: config.pollTimeoutMs,
-    requestTimeoutMs: config.requestTimeoutMs,
-  })
-  const io = { stderr: internals.stderr }
-  const sink: ChannelStateSink = { save: discardState, clear: discardState }
-  const runtime = new WechatChannelRuntime(
-    client,
-    new ConversationHub({ agents: ctx.agents, defaultModel: ctx.agentDefaultModel, io, client, cwd: process.cwd() }),
-    io,
-    {
-      scanTimeoutMs: config.scanTimeoutMs,
-      statusPollIntervalMs: config.statusPollIntervalMs,
-      retryInitialMs: config.retryInitialMs,
-      retryMaxMs: config.retryMaxMs,
-      dedupe: { ttlMs: DEDUPE_TTL_MS, maxEntries: DEDUPE_MAX_ENTRIES },
-    },
-    sink,
-  )
-  ctx.effect(() => {
+export async function apply(ctx: Context, config: Config): Promise<void> {
+  const spec = resolveStateSpec(config)
+  const store = new SessionStateStore(spec)
+  // Every acquired resource is yielded in the same synchronous span that takes
+  // it: a dispose during mount stops this generator at its current yield and
+  // runs only the disposers registered so far.
+  await ctx.effect(async function* () {
+    const lock = await acquireInstanceLock(spec.lockFilename)
+    yield async () => { await lock.release() }
+
+    const loaded = await store.load()
+    if (loaded.kind === 'unusable') {
+      internals.stderr.write(`wechat-clawbot: ignoring the stored session (${loaded.reason}); a fresh scan is required\n`)
+    }
+    const restored = loaded.kind === 'loaded' ? loaded.state : undefined
+    if (restored !== undefined && restored.baseURL !== config.baseURL) {
+      internals.stderr.write(
+        `wechat-clawbot: resuming against ${restored.baseURL} which differs from the configured ${config.baseURL};`
+        + ` delete ${spec.filename} to switch endpoints\n`,
+      )
+    }
+
+    const client = new IlinkClient({
+      baseURL: config.baseURL,
+      pollTimeoutMs: config.pollTimeoutMs,
+      requestTimeoutMs: config.requestTimeoutMs,
+    })
+    // The constructor sets the fallback base; adopt installs the stored one and
+    // is the only path that validates it.
+    if (restored !== undefined) client.adopt(restored.botToken, restored.baseURL)
+    const io = { stderr: internals.stderr }
+    const runtime = new WechatChannelRuntime(
+      client,
+      new ConversationHub({ agents: ctx.agents, defaultModel: ctx.agentDefaultModel, io, client, cwd: process.cwd() }),
+      io,
+      {
+        scanTimeoutMs: config.scanTimeoutMs,
+        statusPollIntervalMs: config.statusPollIntervalMs,
+        retryInitialMs: config.retryInitialMs,
+        retryMaxMs: config.retryMaxMs,
+        dedupe: { ttlMs: config.dedupeTtlMs, maxEntries: config.dedupeMaxEntries },
+      },
+      store,
+      restored?.cursor ?? '',
+    )
     const running = (async () => {
       // Loader siblings mount concurrently; await the full application before
       // creating agents so tools and adapters are not half-composed.
@@ -112,9 +132,15 @@ export function apply(ctx: Context, config: Config): void {
       if (runtime.stopped || (error instanceof IlinkError && error.code === 'ILINK_ABORTED')) return
       internals.stderr.write(`wechat-clawbot: channel failed: ${error instanceof Error ? error.message : String(error)}\n`)
     })
-    return async () => {
-      await runtime.dispose()
-      await running
+    // Registered last, so it runs first. It must not reject: the disposer chain
+    // is fail-fast, and the lock release registered before it sits at the tail.
+    yield async () => {
+      try {
+        await runtime.dispose()
+        await running
+      } catch (error: unknown) {
+        internals.stderr.write(`wechat-clawbot: teardown failed (${error instanceof Error ? error.message : String(error)})\n`)
+      }
     }
   }, 'wechat-clawbot.channel')
 }

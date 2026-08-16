@@ -1,6 +1,6 @@
 /** Plugin entry: schema-config propagation into the channel pieces and HMR-safe disposal. */
 
-import { mkdtemp, rm } from 'node:fs/promises'
+import { chmod, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -11,11 +11,20 @@ import type { IlinkClient, IlinkClientOptions } from '../src/ilink.ts'
 import * as plugin from '../src/index.ts'
 import type { LoginIo } from '../src/login.ts'
 import type { ChannelStateSink, RuntimeOptions, WechatChannelRuntime } from '../src/runtime.ts'
+import { serializeState } from '../src/state.ts'
+import type { SessionState } from '../src/state.ts'
 
 const captured = vi.hoisted((): {
   clientOptions: IlinkClientOptions[]
   clients: IlinkClient[]
-  runtimeArgs: { client: IlinkClient; hub: ConversationHub; io: LoginIo; options: RuntimeOptions }[]
+  runtimeArgs: {
+    client: IlinkClient
+    hub: ConversationHub
+    io: LoginIo
+    options: RuntimeOptions
+    sink: ChannelStateSink
+    restoredCursor: string | undefined
+  }[]
   runtimes: WechatChannelRuntime[]
 } => ({ clientOptions: [], clients: [], runtimeArgs: [], runtimes: [] }))
 
@@ -45,7 +54,7 @@ vi.mock('../src/runtime.ts', async (importOriginal) => {
       restoredCursor?: string,
     ) {
       super(client, hub, io, options, sink, restoredCursor)
-      captured.runtimeArgs.push({ client, hub, io, options })
+      captured.runtimeArgs.push({ client, hub, io, options, sink, restoredCursor })
       captured.runtimes.push(this)
     }
   }
@@ -53,6 +62,8 @@ vi.mock('../src/runtime.ts', async (importOriginal) => {
 })
 
 const LINKED_LINE = 'wechat-clawbot: WeChat linked; forwarding messages to the agent\n'
+const RESUMED_LINE = 'wechat-clawbot: resumed the stored WeChat session; no scan needed\n'
+const DEFAULT_BASE_URL = 'https://ilinkai.weixin.qq.com'
 
 const originalInternals = { ...plugin.internals }
 
@@ -142,6 +153,40 @@ function bench(qrcodeHttpStatus = 200): Bench {
   }
 }
 
+/** This test's state document, inside its own {@link stateHome}. */
+function statePath(): string {
+  return join(stateHome, 'session.json')
+}
+
+/** The single-instance lock the channel takes beside {@link statePath}. */
+function lockPath(): string {
+  return `${statePath()}.instance-lock`
+}
+
+/** Whether the single-instance lock file is currently on disk. */
+async function lockExists(): Promise<boolean> {
+  try {
+    await stat(lockPath())
+    return true
+  } catch {
+    // Inside this test's own temporary directory the only reachable rejection
+    // is ENOENT, which is exactly the "no lock held" answer.
+    return false
+  }
+}
+
+/**
+ * Write a stored session document for the next mount to find.
+ * @param state - the session to store.
+ * @param mode - permission bits for the document; `0o644` makes it unusable.
+ */
+async function seedState(state: SessionState, mode = 0o600): Promise<void> {
+  await writeFile(statePath(), serializeState(state), { mode })
+  // writeFile's mode is masked by the process umask; the loosened-permission
+  // case needs the exact bits, not the umask's opinion of them.
+  await chmod(statePath(), mode)
+}
+
 /**
  * Mount the plugin through cordis; the fiber's schema validation fills config
  * defaults. Every mount is directed at {@link stateHome}, so the channel's
@@ -149,7 +194,7 @@ function bench(qrcodeHttpStatus = 200): Bench {
  * home, and no two parallel workers address the same state document.
  */
 function mount(ctx: Context, config: Partial<plugin.Config> = {}): Fiber & PromiseLike<Fiber> {
-  return ctx.plugin(plugin, { statePath: join(stateHome, 'session.json'), ...config } as plugin.Config)
+  return ctx.plugin(plugin, { statePath: statePath(), ...config } as plugin.Config)
 }
 
 /** The runtime instance the mounted plugin constructed, in mount order. */
@@ -157,6 +202,26 @@ function mountedRuntime(index = 0): WechatChannelRuntime {
   const runtime = captured.runtimes[index]
   if (runtime === undefined) throw new Error(`no runtime constructed at index ${index}`)
   return runtime
+}
+
+/** The text the channel stored at {@link statePath}. */
+function readState(): Promise<string> {
+  return readFile(statePath(), 'utf8')
+}
+
+/**
+ * Make the mounted runtime's teardown reject after it has really settled, so a
+ * disposer that lets the rejection escape would strand the instance lock: the
+ * effect's disposer chain is fail-fast and the lock release sits at its tail.
+ * @param reason - what the stubbed teardown rejects with.
+ */
+function failTeardownWith(reason: unknown): void {
+  const runtime = mountedRuntime()
+  const settle = runtime.dispose.bind(runtime)
+  vi.spyOn(runtime, 'dispose').mockImplementation(async () => {
+    await settle()
+    throw reason
+  })
 }
 
 beforeEach(async () => {
@@ -204,9 +269,12 @@ describe('wechat-clawbot plugin face', () => {
       requestTimeoutMs: 15_000,
       retryInitialMs: 2_000,
       retryMaxMs: 300_000,
+      dedupeTtlMs: 300_000,
+      dedupeMaxEntries: 1_000,
     })
     expect(() => new plugin.Config({ pollTimeoutMs: 0 } as never)).toThrow()
     expect(() => new plugin.Config({ retryInitialMs: 1.5 } as never)).toThrow()
+    expect(() => new plugin.Config({ dedupeMaxEntries: 0 } as never)).toThrow()
   })
 })
 
@@ -231,6 +299,8 @@ describe('wechat-clawbot plugin mount', () => {
     // The runtime polls through the same client instance the hub replies through.
     expect(captured.runtimeArgs[0]?.client).toBe(captured.clients[0])
     expect(captured.runtimeArgs[0]?.io.stderr).toBe(stderr)
+    // No stored document, so the runtime starts from an empty cursor.
+    expect(captured.runtimeArgs[0]?.restoredCursor).toBe('')
   })
 
   it('passes every cordis.yml override into the client and runtime constructors', async () => {
@@ -244,6 +314,8 @@ describe('wechat-clawbot plugin mount', () => {
       requestTimeoutMs: 44,
       retryInitialMs: 55,
       retryMaxMs: 66,
+      dedupeTtlMs: 77,
+      dedupeMaxEntries: 88,
     })
     await firstPoll
 
@@ -253,8 +325,7 @@ describe('wechat-clawbot plugin mount', () => {
       statusPollIntervalMs: 22,
       retryInitialMs: 55,
       retryMaxMs: 66,
-      // The dedupe window has no cordis.yml field yet, so it stays at its constant.
-      dedupe: { ttlMs: 300_000, maxEntries: 1_000 },
+      dedupe: { ttlMs: 77, maxEntries: 88 },
     })
     expect(urls[0]).toBe('http://127.0.0.1:19/ilink/bot/get_bot_qrcode?bot_type=3')
   })
@@ -335,7 +406,9 @@ describe('wechat-clawbot plugin mount', () => {
     expect(unhandled).toEqual([])
     expect(writes.some(chunk => chunk.includes('channel failed'))).toBe(false)
 
-    // The HMR reload path: a remount over the same context starts a fresh runtime.
+    // The HMR reload path: a remount over the same context starts a fresh
+    // runtime, and the released lock plus the session the first mount stored
+    // let it resume rather than send the operator back to the QR code.
     const secondPoll = nextUpdatesPoll()
     const remounted = mount(ctx)
     await remounted
@@ -343,12 +416,148 @@ describe('wechat-clawbot plugin mount', () => {
     const second = mountedRuntime(1)
     expect(second).not.toBe(runtime)
     expect(second.stopped).toBe(false)
-    expect(writes.filter(chunk => chunk === LINKED_LINE)).toHaveLength(2)
+    expect(writes.filter(chunk => chunk === LINKED_LINE)).toHaveLength(1)
+    expect(writes.filter(chunk => chunk === RESUMED_LINE)).toHaveLength(1)
 
     await remounted.dispose()
     expect(second.stopped).toBe(true)
     await drainEventLoop()
     expect(vi.getTimerCount()).toBe(0)
     expect(unhandled).toEqual([])
+  })
+})
+
+describe('wechat-clawbot stored session', () => {
+  it('resumes a stored session instead of scanning again', async () => {
+    await seedState({ botToken: 'stored-token', baseURL: DEFAULT_BASE_URL, cursor: 'stored-cursor' })
+    const { ctx, urls, writes, nextUpdatesPoll } = bench()
+    const firstPoll = nextUpdatesPoll()
+    await mount(ctx)
+    await firstPoll
+
+    expect(captured.clients[0]?.authenticated).toBe(true)
+    expect(captured.runtimeArgs[0]?.restoredCursor).toBe('stored-cursor')
+    expect(writes).toContain(RESUMED_LINE)
+    expect(writes).not.toContain(LINKED_LINE)
+    expect(urls.some(url => url.includes('get_bot_qrcode'))).toBe(false)
+  })
+
+  it('warns when the stored session targets another endpoint and resumes against it', async () => {
+    await seedState({ botToken: 'stored-token', baseURL: 'http://127.0.0.1:19', cursor: '' })
+    const { ctx, urls, writes, nextUpdatesPoll } = bench()
+    const firstPoll = nextUpdatesPoll()
+    await mount(ctx)
+    await firstPoll
+
+    expect(writes).toContain(
+      `wechat-clawbot: resuming against http://127.0.0.1:19 which differs from the configured ${DEFAULT_BASE_URL};`
+      + ` delete ${statePath()} to switch endpoints\n`,
+    )
+    // The stored base wins: the client polls where the session actually lives.
+    expect(urls[0]?.startsWith('http://127.0.0.1:19/')).toBe(true)
+    expect(captured.runtimeArgs[0]?.restoredCursor).toBe('')
+  })
+
+  it('ignores a stored document it cannot parse and scans again', async () => {
+    await writeFile(statePath(), 'half a document', { mode: 0o600 })
+    const { ctx, urls, writes, nextUpdatesPoll } = bench()
+    const firstPoll = nextUpdatesPoll()
+    await mount(ctx)
+    await firstPoll
+
+    expect(writes).toContain(
+      'wechat-clawbot: ignoring the stored session (the document is not JSON); a fresh scan is required\n',
+    )
+    expect(urls[0]).toContain('/ilink/bot/get_bot_qrcode')
+    expect(captured.runtimeArgs[0]?.restoredCursor).toBe('')
+    expect(writes).toContain(LINKED_LINE)
+  })
+
+  it.skipIf(process.platform === 'win32')('ignores a stored document readable beyond its owner', async () => {
+    await seedState({ botToken: 'stored-token', baseURL: DEFAULT_BASE_URL, cursor: 'stored-cursor' }, 0o644)
+    const { ctx, urls, writes, nextUpdatesPoll } = bench()
+    const firstPoll = nextUpdatesPoll()
+    await mount(ctx)
+    await firstPoll
+
+    expect(writes.some(chunk => chunk.startsWith(
+      'wechat-clawbot: ignoring the stored session (it is readable beyond its owner (mode 644);',
+    ))).toBe(true)
+    expect(urls[0]).toContain('/ilink/bot/get_bot_qrcode')
+    expect(captured.runtimeArgs[0]?.restoredCursor).toBe('')
+  })
+
+  it('hands the runtime a sink that writes the confirmed scan to the state document', async () => {
+    const { ctx, nextUpdatesPoll } = bench()
+    const firstPoll = nextUpdatesPoll()
+    const fiber = mount(ctx)
+    await fiber
+    await firstPoll
+    await fiber.dispose()
+
+    expect(JSON.parse(await readState())).toEqual({
+      version: 1,
+      botToken: 'bot-token',
+      baseURL: DEFAULT_BASE_URL,
+      cursor: '',
+    })
+  })
+})
+
+describe('wechat-clawbot single-instance lock', () => {
+  it('holds the lock for the mounted channel lifetime', async () => {
+    const { ctx, nextUpdatesPoll } = bench()
+    const firstPoll = nextUpdatesPoll()
+    const fiber = mount(ctx)
+    await fiber
+    expect(await lockExists()).toBe(true)
+
+    await firstPoll
+    await fiber.dispose()
+    expect(await lockExists()).toBe(false)
+  })
+
+  it('refuses a second channel over the same state document', async () => {
+    const { ctx, nextUpdatesPoll } = bench()
+    const firstPoll = nextUpdatesPoll()
+    const fiber = mount(ctx)
+    await fiber
+    await firstPoll
+
+    await expect(mount(ctx)).rejects.toThrow(/another instance holds .*\(pid /)
+    // The refusal never reached the runtime, and the live holder keeps its lock.
+    expect(captured.runtimes).toHaveLength(1)
+    expect(await lockExists()).toBe(true)
+
+    await fiber.dispose()
+    expect(await lockExists()).toBe(false)
+  })
+
+  it('releases the lock when the runtime teardown fails', async () => {
+    const { ctx, writes, nextUpdatesPoll } = bench()
+    const firstPoll = nextUpdatesPoll()
+    const fiber = mount(ctx)
+    await fiber
+    await firstPoll
+    failTeardownWith(new Error('hub drain exploded'))
+
+    await fiber.dispose()
+
+    expect(writes).toContain('wechat-clawbot: teardown failed (hub drain exploded)\n')
+    expect(await lockExists()).toBe(false)
+  })
+
+  it('renders a non-Error teardown failure through its string form', async () => {
+    const { ctx, writes, nextUpdatesPoll } = bench()
+    const firstPoll = nextUpdatesPoll()
+    const fiber = mount(ctx)
+    await fiber
+    await firstPoll
+    failTeardownWith('hub vanished')
+
+    await fiber.dispose()
+
+    expect(writes).toContain('wechat-clawbot: teardown failed (hub vanished)\n')
+    expect(await lockExists()).toBe(false)
   })
 })
