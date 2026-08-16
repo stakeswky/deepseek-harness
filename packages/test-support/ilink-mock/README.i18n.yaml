@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write packages/test-support/ilink-mock/README.md
-README.md: 527f592e4918872656ed38856578e6964641e5cd
-README.zh.md: 257f9c54f8a23059fce65ed62e44b1a216739945
+README.md: 0e7f4208ca0a9d50472bb47d7bf1b6e3a68a4044
+README.zh.md: 119eb7a64ed08d8fcea1364281cea399c663879b
