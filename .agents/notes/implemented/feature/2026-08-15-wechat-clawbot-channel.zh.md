@@ -32,7 +32,7 @@ dsh 的每个入口（CLI、ACP、SDK、Web GUI）都假定操作者坐在终端
 
 **现在就给微信 id 做 brand。** 否决：brand 规则针对跨包边界的不透明 id；这些 id 从不离开本包，brand 只会装饰 wire 窄化代码。
 
-**跨重启持久化 bot token 与轮询 cursor。** 本里程碑否决：偶发的服务端 `-14` 会让会话过期，持久化多半只是推迟同一次重扫；与主动重登一起暂缓。已被[会话持久化](2026-08-15-wechat-clawbot-session-persistence.md)取代。
+**跨重启持久化 bot token 与轮询 cursor。** 本里程碑基于当时认定的过期时间否决：当时读到的是 token 约一天即服务端过期、且刷新语义未验证，因此持久化看起来只是推迟同一次重扫；与主动重登一起暂缓。那个过期判断是错的——已被[会话持久化](2026-08-15-wechat-clawbot-session-persistence.md)取代。
 
 **为快照通道录制真实 API fixture。** 构建环境不可能（无 key、无腾讯测试服务器），也刻意不去模拟：keyless 通道保持确定性，缺口点名而不粉饰。
 

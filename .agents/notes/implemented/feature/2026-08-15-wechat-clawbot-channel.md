@@ -32,7 +32,7 @@ With no key available, the shipped `scan-and-reply` scenario replays the real Lo
 
 **Branding the WeChat ids now.** Rejected: the brand rule targets opaque ids crossing package boundaries; these never leave the package, and a brand would only decorate the wire-narrowing code.
 
-**Persisting the bot token and poll cursor across restarts.** Rejected for this milestone: an occasional server-side `-14` expires the session, so persistence would mostly defer the same rescan; deferred together with proactive re-login. Superseded by [session persistence](2026-08-15-wechat-clawbot-session-persistence.md).
+**Persisting the bot token and poll cursor across restarts.** Rejected for this milestone on the then-believed expiry: the token was read as expiring server-side in about a day with unverified refresh semantics, so persistence looked like a way to defer the same rescan; deferred together with proactive re-login. That expiry reading was wrong — superseded by [session persistence](2026-08-15-wechat-clawbot-session-persistence.md).
 
 **Recording a real-API fixture for the snapshot lane.** Impossible in the build environment (no key, no Tencent test server) and deliberately not simulated: the keyless lane stays deterministic, and the gap is named instead of papered over.
 

@@ -44,13 +44,13 @@ wire 带 `msg_id` 时键就是它，否则是 `<peer>:<create_time_ms>:<djb2(tex
 
 ## 损坏的文档代价是一次重扫，而不是拒绝启动
 
-解析不了的 JSON、陌生的 `version`、缺失或类型不符的字段、以及所有者以外也可读的权限位，全都只产生一行 stderr 警告并走普通扫码登录。这与 [`dsh-credentials-local`](../../../../packages/credentials/credentials-local/README.md) 在同样条件下显式失败的裁决相反，差别在于文档是什么：那是用户手写的配置，沉默会掩盖用户自己的错误；这是通道一次扫码就能重建的缓存。所有者独占的权限检查本身借自那个包，因为 bot token 属于凭据；只有裁决不同，而下一次保存会在新 inode 上恢复 `0600`。
+解析不了的 JSON、陌生的 `version`、缺失或类型不符的字段、所有者以外也可读的权限位，以及除「不存在」之外任何原因导致的读取失败，全都只产生一行 stderr 警告并走普通扫码登录。这与 [`dsh-credentials-local`](../../../../packages/credentials/credentials-local/README.md) 在同样条件下显式失败的裁决相反，差别在于文档是什么：那是用户手写的配置，沉默会掩盖用户自己的错误；这是通道一次扫码就能重建的缓存。所有者独占的权限检查本身借自那个包，因为 bot token 属于凭据；只有裁决不同，而下一次保存会在新 inode 上恢复 `0600`。
 
-写不进去的存储同样不会停掉通道：本次运行继续使用在线会话，并只警告一次「下次启动需要重新扫码」。
+*锁到手之后*写不进去的存储同样不会停掉通道：本次运行继续使用在线会话，并按操作各警告一次——因为这两种失败给出的指引正好相反。保存失败的代价是下次启动要重新扫码；清除失败会把被服务端拒绝的会话留在盘上，因此那行警告点名该文档，并说明在删除该文件之前下次启动都会继续恢复它。取锁是这一切的例外：无法创建或写入的状态目录会让挂载失败，因为独占没有文档那样的重建手段，而同一账号上的第二个通道会与第一个争抢 iLink 唯一的在线连接。
 
 ## 测试
 
-[`packages/test-support/ilink-mock`](../../../../packages/test-support/ilink-mock/README.md) 会把注入消息上的 `msg_id` / `create_time_ms` 原样透传，并接受一个 `expireUpdatesAfter` 脚本字段，让第 N 次及其之后的轮询一律答 `{ ret: -14 }`。loader 组合测试预置一份状态文档，断言整个 boot 期间 `get_bot_qrcode` 请求为零。keyless 快照通道有两个场景：`resume-without-scan` 的 stderr 预期输出里有恢复行、没有二维码块；`scan-and-reply` 的预期输出里有二维码块、没有恢复行，因为那一行只为已认证的 client 写出。包内单测钉住文件往返、`0600` 与 `0700` 权限位、各条解析拒绝、锁争用与按归属校验的释放，以及去重键与淘汰规则。
+[`packages/test-support/ilink-mock`](../../../../packages/test-support/ilink-mock/README.md) 会把注入消息上的 `msg_id` / `create_time_ms` 原样透传，并接受一个 `expireUpdatesAfter` 脚本字段，让第 N 次及其之后的轮询一律答 `{ ret: -14 }`。loader 组合测试预置一份状态文档，断言整个 boot 期间 `get_bot_qrcode` 请求为零。keyless 快照通道有四个场景；二维码块在每一份 stderr 预期输出里都被规范化掉，因此各份记录只在通道自己的输出行上有区别。`scan-and-reply` 带扫码提示行，`resume-without-scan` 换成恢复行，`redelivered-once` 在第二轮轮询里重复同一个 `msg_id`，钉住只有一条出站回复与一条 `user/message`，`expired-clears-state` 在预置文档之上让第二次轮询答 `ret === -14`，钉住运行结束后该文档已不存在。包内单测钉住文件往返、`0600` 与 `0700` 权限位、各条解析拒绝、锁争用与按归属校验的释放，以及去重键与淘汰规则。
 
 ## 考虑过的替代方案
 
@@ -70,6 +70,14 @@ wire 带 `msg_id` 时键就是它，否则是 `<peer>:<create_time_ms>:<djb2(tex
 
 ## 结果
 
-运维扫一次码，之后重启、重新部署或崩溃都不必再碰手机；[`examples/wechat-agent`](../../../../examples/wechat-agent/README.md) 里的演示恢复时完全不出二维码。代价是[通道 README](../../../../packages/wechat/clawbot/README.md#known-limitations-and-deferred-work)里的那份清单：一份明文 bot token 躺在 `0600` 文件里，因此能读到 harness home 就等于能以该微信账号行事，直到会话结束；对话仍然不续接；`SIGKILL`、崩溃或第二次 Ctrl-C 会留下 `<statePath>.instance-lock` 等运维删除；既无 `msg_id` 又无 `create_time_ms` 的入站消息在重投时仍会被回复两次。
+运维扫一次码，之后重启、重新部署或崩溃都不必再碰手机；[`examples/wechat-agent`](../../../../examples/wechat-agent/README.md) 里的演示恢复时完全不出二维码。代价是[通道 README](../../../../packages/wechat/clawbot/README.md#known-limitations-and-deferred-work)里的那份清单：一份明文 bot token 躺在 `0600` 文件里，因此能读到 harness home 就等于能以该微信账号行事，直到会话结束；对话仍然不续接；`SIGKILL`、崩溃或第二次 Ctrl-C 会留下 `<statePath>.instance-lock` 等运维删除；既无 `msg_id` 又无 `create_time_ms` 的入站消息在重投时仍会被回复两次。`-14` 只停掉轮询循环，别的什么都不变——进程仍然存活并继续持有锁，因此受监管的部署看到的是一个健康进程，而微信消息无人应答，直到有人重启并重扫。
 
 有两个事实尚未对腾讯真实服务器验证，是长期有效的验证点：`ret === -14` 实际多久触发一次，以及真实入站消息到底带不带 `msg_id` 或 `create_time_ms`。前者决定主动重登是否值得做，后者决定回退键是常见路径还是罕见路径。
+
+## 暂缓事项
+
+维持现状的行为。`-14` 本可以经 fail-loud 挂载路径让 entry 失活或让进程非零退出，把重启交给监管方；目前它只停掉轮询循环，代价记在 [README](../../../../packages/wechat/clawbot/README.md#known-limitations-and-deferred-work) 里。非数组的 `item_list` 会在取文本时抛错，被轮询自身的 catch 吞掉，该批次剩下的消息随着已经前进的 cursor 一起丢失。类型不符的 `cursor` 会静默降级为 `''`，而另外两个字段在同样情况下会给出理由；后果是长轮询从服务端缓冲区的开头重来。`expire()` 在第一条仍处于窗口内的条目上停下，这只在 `Map` 插入序与墙钟序一致时成立；时钟跳变之后，它后面的条目要等容量上限才被清掉。空的 `statePath` 或 `dshHome` 会解析成工作目录，而不是在 schema 处失败。
+
+诊断。轮询失败的警告不点名状态文档，因此运维看到一个卡在存下的 cursor 上的通道时，不会被告知该检查哪个文件。连续 N 次失败后自动清除该 cursor 仍被否决：没有在真实服务器上观测到陈旧 cursor 被拒绝，而清掉它会把一个很宽的窗口重投进一张空的去重表。
+
+不带行为改变的部分：`authenticated`/`session` 双 getter 以及它逼出的那条不可达 `persist()` 返回、写在两处的 cursor 默认值、与带 tag 的 `StateLoad` 并列却无 tag 的 `StateParse` 联合、`expireUpdatesAfter` 与其文档语义不符的命名、`dispose()` 的 JSDoc 声称了一份由调用方负责的收尾、README 里把宿主 bin 的第二次 Ctrl-C 策略写成通道事实的那一句，以及一个能把原子写与轮询频率解耦的最小轮询间隔。
